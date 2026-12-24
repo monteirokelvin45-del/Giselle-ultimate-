@@ -1,0 +1,31 @@
+{
+  "name": "giselle-ultimate",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Giselle-ultimate \u2014 a self-contained visual AI workflow builder (adapted from giselles-ai/giselle) with multi-model composition, local RAG knowledge store, and a streaming workflow engine.",
+  "scripts": {
+    "dev": "next dev -H 0.0.0.0 -p 3000",
+    "build": "GISELLE_DIST_DIR=.next-build next build",
+    "start": "GISELLE_DIST_DIR=.next-build next start -H 0.0.0.0 -p 3001",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "smoke": "node scripts/smoke.mjs",
+    "verify": "npm run typecheck && npm run build"
+  },
+  "dependencies": {
+    "@xyflow/react": "^12.12.1",
+    "next": "15.5.31",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.0.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.2.0",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.3"
+  }
+}
