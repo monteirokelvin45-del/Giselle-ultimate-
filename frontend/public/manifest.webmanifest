@@ -1,0 +1,19 @@
+{
+  "name": "Giselle OS Cockpit",
+  "short_name": "Giselle",
+  "description": "Cockpit mobile da assistente Giselle com controle humano.",
+  "start_url": "/cockpit/",
+  "scope": "/cockpit/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#08080C",
+  "background_color": "#08080C",
+  "icons": [
+    {
+      "src": "/giselle-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "appId": "com.giselle.cockpit",
+  "appName": "Giselle",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}
