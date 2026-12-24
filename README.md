@@ -21,6 +21,7 @@ No Hugging Face Spaces, selecione Docker, mantenha a porta `7860` e configure `V
 - noVNC: `/vnc/` — a senha VNC será solicitada
 - Chat IA compatível com OpenAI: `POST /api/v1/chat/completions` (keyless, modelos `qwen-coder` e `llama`)
 - Tarefas longas autenticadas: `POST /api/v1/tasks` e `GET /api/v1/tasks/{task_id}` (resposta `202`, workers assíncronos e fila limitada)
+- Tarefas recorrentes: `POST /api/v1/schedules` agenda um prompt de chat; `GET /api/v1/schedules`, `GET /api/v1/schedules/{id}`, `POST .../pause`, `POST .../resume`, `POST .../run-now` e `DELETE /api/v1/schedules/{id}` (máximo de 16 agendamentos, intervalo entre 60 s e 24 h, backoff exponencial em rejeições)
 - Nó Termux/Huawei: status online em `GET /api/v1/hardware/status`; `POST /api/v1/hardware/commands` enfileira `call`, `tap`, `speak`, `status` e wake-lock, usando `BROWSER_API_TOKEN`; o telefone consulta a fila e envia o resultado com `HARDWARE_NODE_TOKEN` separado. Ligações/toques/voz exigem confirmação humana, nó online e opt-in local.
 - Geração segura de mini-app: `POST /api/v1/spaces/generate` (Bearer token obrigatório; JSON validado, sem execução de código livre)
 - Navegador manual: `/api/v1/browser/...`
@@ -68,6 +69,28 @@ Dois workflows em `.github/workflows/`:
 O job de Docker é o que faltava: a imagem sobe com `VNC_PASSWORD`/`BROWSER_API_TOKEN` dummy e o CI exige `2xx/3xx` em `/healthz`, `/readyz`, `/`, `/docs`, `/openapi.json`, `/cockpit/`, `/cockpit.html`, `/api/v1/models` e `/vnc/`, além de `401` em `/api/v1/browser/status` sem token. Pule a construção da imagem num dispatch com o input **Não construir a imagem Docker**.
 
 O build Android usa cache do Gradle (`actions/setup-java` com `cache: gradle`) e `concurrency` cancela runs substituídos da mesma ref. Se o Gradle falhar, o resumo do job traz as últimas linhas do log e um `::error` com a causa; se o Gradle "vencer" sem produzir APK, o step **Verify the APK** falha antes do upload (checa existência, tamanho mínimo e `AndroidManifest.xml` dentro do archive).
+
+## Tarefas recorrentes (agendador)
+
+`TaskScheduler` relembra prompts de chat no intervalo escolhido, reaproveitando a fila
+`TaskOrchestrator` que já existe — não há um segundo mecanismo de execução.
+
+```bash
+curl -X POST http://localhost:7860/api/v1/schedules \
+  -H "Authorization: Bearer $BROWSER_API_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"prompt":"compare o preco das passagens LPM-MAP desta semana","interval_seconds":3600}'
+```
+
+Regras deliberadas:
+
+- **O primeiro disparo é imediato** (próximo tick de 1 s) e depois o intervalo assume; assim o operador vê um resultado real sem esperar a hora inteira.
+- **Estados**: `active`, `paused`, `cancelled`. `pause` congela; `resume` marca a próxima execução **um intervalo à frente** em vez de liberar uma rajada de execuções perdidas.
+- **Backoff**: se a submissão for recusada (fila cheia, modelo não permitido), o próximo ciclo espera `intervalo * 2^falhas`, limitado a 1 h. Um gateway keyless sob rate limit não é martelado.
+- **Limite**: 16 agendamentos simultâneos (`429` acima disso), para não esfomear a fila de tasks.
+- **O prompt fica retido na memória do processo**, diferentemente das tasks comuns, que descartam o prompt — um agendamento precisa ser reproduzível. Por isso o `DELETE` é o que de fato apaga, e o `GET` devolve o prompt para o cockpit exibir.
+- **Não sobrevive a reinício**: os agendamentos vivem em memória. Num Hugging Face Space, reinicialização zera a agenda; persistência em disco é um passo seguinte consciente, não um acidente.
+
+A IA continua a mesma do chat (`qwen-coder`, `llama`), e cada disparo gera uma task comum consultável em `/api/v1/tasks/{task_id}`.
 
 ## Motor de navegação
 

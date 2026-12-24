@@ -514,6 +514,213 @@ class TaskOrchestrator:
                 self._queue.task_done()
 
 
+class ScheduleRequest(BaseModel):
+    """A recurring chat completion.
+
+    Unlike one-shot tasks, a schedule keeps its prompt for as long as it is
+    registered: it has to be replayable. Delete the schedule to forget it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(min_length=8, max_length=2000)
+    model: str = Field(default="", max_length=80)
+    interval_seconds: int = Field(default=900, ge=60, le=86_400)
+
+    @field_validator("prompt")
+    @classmethod
+    def normalize_prompt(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 8:
+            raise ValueError("Prompt must keep at least 8 characters after trimming")
+        return value
+
+
+@dataclass(slots=True)
+class ScheduleRecord:
+    id: str
+    prompt: str
+    model: str
+    interval_seconds: int
+    status: Literal["active", "paused", "cancelled"]
+    created_at: float
+    next_run_at: float
+    last_run_at: float | None = None
+    last_task_id: str | None = None
+    last_status: str | None = None
+    runs: int = 0
+    failures: int = 0
+    consecutive_failures: int = 0
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "schedule_id": self.id,
+            "status": self.status,
+            "model": self.model,
+            "interval_seconds": self.interval_seconds,
+            "created_at": self.created_at,
+            "next_run_at": self.next_run_at,
+            "last_run_at": self.last_run_at,
+            "last_task_id": self.last_task_id,
+            "last_status": self.last_status,
+            "runs": self.runs,
+            "failures": self.failures,
+            "consecutive_failures": self.consecutive_failures,
+            # The prompt is returned so the cockpit can show what is scheduled
+            # without a second endpoint; schedules are operator-created only.
+            "prompt": self.prompt,
+        }
+
+
+class TaskScheduler:
+    """Recurring submissions through the bounded TaskOrchestrator.
+
+    A single asyncio task ticks over the schedule table. Safety rules, in the
+    spirit of the rest of this module: the number of schedules is capped so the
+    worker queue cannot be starved, a rejected submission backs off
+    exponentially instead of hammering the keyless gateway, and paused or
+    cancelled schedules never fire.
+    """
+
+    MAX_SCHEDULES = 16
+    MAX_BACKOFF_SECONDS = 3600
+    DEFAULT_TICK_SECONDS = 1.0
+
+    def __init__(
+        self,
+        orchestrator: TaskOrchestrator,
+        default_model: str,
+        *,
+        tick_seconds: float = DEFAULT_TICK_SECONDS,
+        max_backoff_seconds: int = MAX_BACKOFF_SECONDS,
+    ) -> None:
+        self._orchestrator = orchestrator
+        self._default_model = default_model
+        self._tick_seconds = tick_seconds
+        self._max_backoff_seconds = max_backoff_seconds
+        self._schedules: dict[str, ScheduleRecord] = {}
+        self._worker: asyncio.Task[None] | None = None
+        self._closed = False
+
+    def start(self) -> None:
+        if self._worker is not None:
+            return
+        self._worker = asyncio.create_task(self._loop(), name="giselle-task-scheduler")
+
+    async def close(self) -> None:
+        self._closed = True
+        if self._worker is not None:
+            self._worker.cancel()
+            await asyncio.gather(self._worker, return_exceptions=True)
+            self._worker = None
+
+    async def create(self, request: ScheduleRequest) -> dict[str, Any]:
+        if self._closed:
+            raise HTTPException(status_code=503, detail="Task scheduler is shutting down")
+        live = sum(1 for record in self._schedules.values() if record.status != "cancelled")
+        if live >= self.MAX_SCHEDULES:
+            raise HTTPException(
+                status_code=429,
+                detail=f"At most {self.MAX_SCHEDULES} schedules are allowed; delete one first",
+            )
+        now = time.time()
+        record = ScheduleRecord(
+            id=uuid.uuid4().hex,
+            prompt=request.prompt,
+            model=request.model or self._default_model,
+            interval_seconds=request.interval_seconds,
+            status="active",
+            created_at=now,
+            # The first run is due immediately so the operator sees a real
+            # result, then the interval takes over.
+            next_run_at=now,
+        )
+        self._schedules[record.id] = record
+        return record.public()
+
+    def list(self) -> list[dict[str, Any]]:
+        return [record.public() for record in self._schedules.values() if record.status != "cancelled"]
+
+    def get(self, schedule_id: str) -> dict[str, Any]:
+        return self._require(schedule_id).public()
+
+    def set_status(self, schedule_id: str, target: Literal["active", "paused"]) -> dict[str, Any]:
+        record = self._require(schedule_id)
+        if record.status == "cancelled":
+            raise HTTPException(status_code=410, detail="Schedule is cancelled")
+        record.status = target
+        # Resuming must not release a burst of accumulated missed runs.
+        if target == "active":
+            record.next_run_at = time.time() + record.interval_seconds
+        return record.public()
+
+    async def run_now(self, schedule_id: str) -> dict[str, Any]:
+        record = self._require(schedule_id)
+        if record.status == "cancelled":
+            raise HTTPException(status_code=410, detail="Schedule is cancelled")
+        await self._fire(record)
+        return record.public()
+
+    def delete(self, schedule_id: str) -> dict[str, Any]:
+        record = self._require(schedule_id)
+        record.status = "cancelled"
+        self._schedules.pop(schedule_id, None)
+        return {"schedule_id": record.id, "status": "cancelled"}
+
+    def _require(self, schedule_id: str) -> ScheduleRecord:
+        record = self._schedules.get(schedule_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Schedule not found")
+        return record
+
+    def _next_delay(self, record: ScheduleRecord) -> int:
+        if record.consecutive_failures <= 0:
+            return record.interval_seconds
+        return min(
+            record.interval_seconds * (2 ** record.consecutive_failures),
+            self._max_backoff_seconds,
+        )
+
+    async def _fire(self, record: ScheduleRecord) -> None:
+        record.last_run_at = time.time()
+        record.runs += 1
+        try:
+            submitted = await self._orchestrator.submit(
+                ChatCompletionRequest(
+                    model=record.model,
+                    messages=[ChatMessage(role="user", content=record.prompt)],
+                )
+            )
+            record.last_task_id = submitted["task_id"]
+            record.last_status = submitted["status"]
+            record.consecutive_failures = 0
+        except HTTPException as exc:
+            record.failures += 1
+            record.consecutive_failures += 1
+            record.last_status = "rejected"
+            logger.warning("Schedule %s rejected: %s", record.id, exc.detail)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a schedule must never kill the loop
+            logger.exception("Schedule %s failed unexpectedly", record.id)
+            record.failures += 1
+            record.consecutive_failures += 1
+            record.last_status = "failed"
+        record.next_run_at = record.last_run_at + self._next_delay(record)
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                await asyncio.sleep(self._tick_seconds)
+                now = time.time()
+                for record in list(self._schedules.values()):
+                    if record.status != "active" or record.next_run_at > now:
+                        continue
+                    await self._fire(record)
+            except asyncio.CancelledError:
+                raise
+
+
 @dataclass(slots=True)
 class HardwareCommandRecord:
     id: str
@@ -696,11 +903,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     chat_service = ChatCompletionService(gateway, settings)
     task_orchestrator = TaskOrchestrator(chat_service)
     task_orchestrator.start(worker_count=2)
+    task_scheduler = TaskScheduler(task_orchestrator, default_model=settings.allowed_models[0])
+    task_scheduler.start()
     browser_agent = AgentBrowserWorker(browser_manager, planner=gateway)
     browser_agent.start()
     app.state.settings = settings
     app.state.chat_service = chat_service
     app.state.task_orchestrator = task_orchestrator
+    app.state.task_scheduler = task_scheduler
     app.state.browser_agent = browser_agent
     app.state.hardware_command_queue = HardwareCommandQueue(max_queue=100)
     app.state.browser_manager = browser_manager
@@ -715,6 +925,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
     finally:
         await browser_agent.close()
+        # Stop scheduling before the orchestrator, so no submission races shutdown.
+        await task_scheduler.close()
         await task_orchestrator.close()
         await browser_manager.close_all()
         await gateway.aclose()
@@ -779,6 +991,41 @@ async def submit_task(body: ChatCompletionRequest, request: Request) -> dict[str
 @app.get("/api/v1/tasks/{task_id}", tags=["tasks"], dependencies=[Depends(require_browser_token)])
 async def task_status(task_id: str, request: Request) -> dict[str, Any]:
     return request.app.state.task_orchestrator.get(task_id)
+
+
+@app.post("/api/v1/schedules", status_code=status.HTTP_201_CREATED, tags=["schedules"], dependencies=[Depends(require_browser_token)])
+async def create_schedule(body: ScheduleRequest, request: Request) -> dict[str, Any]:
+    return await request.app.state.task_scheduler.create(body)
+
+
+@app.get("/api/v1/schedules", tags=["schedules"], dependencies=[Depends(require_browser_token)])
+async def list_schedules(request: Request) -> dict[str, Any]:
+    return {"schedules": request.app.state.task_scheduler.list()}
+
+
+@app.get("/api/v1/schedules/{schedule_id}", tags=["schedules"], dependencies=[Depends(require_browser_token)])
+async def schedule_status(schedule_id: str, request: Request) -> dict[str, Any]:
+    return request.app.state.task_scheduler.get(schedule_id)
+
+
+@app.post("/api/v1/schedules/{schedule_id}/pause", tags=["schedules"], dependencies=[Depends(require_browser_token)])
+async def pause_schedule(schedule_id: str, request: Request) -> dict[str, Any]:
+    return request.app.state.task_scheduler.set_status(schedule_id, "paused")
+
+
+@app.post("/api/v1/schedules/{schedule_id}/resume", tags=["schedules"], dependencies=[Depends(require_browser_token)])
+async def resume_schedule(schedule_id: str, request: Request) -> dict[str, Any]:
+    return request.app.state.task_scheduler.set_status(schedule_id, "active")
+
+
+@app.post("/api/v1/schedules/{schedule_id}/run-now", tags=["schedules"], dependencies=[Depends(require_browser_token)])
+async def run_schedule_now(schedule_id: str, request: Request) -> dict[str, Any]:
+    return await request.app.state.task_scheduler.run_now(schedule_id)
+
+
+@app.delete("/api/v1/schedules/{schedule_id}", tags=["schedules"], dependencies=[Depends(require_browser_token)])
+async def delete_schedule(schedule_id: str, request: Request) -> dict[str, Any]:
+    return request.app.state.task_scheduler.delete(schedule_id)
 
 
 @app.get("/api/v1/hardware/status", tags=["hardware"], dependencies=[Depends(require_browser_token)])

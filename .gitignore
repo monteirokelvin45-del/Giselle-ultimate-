@@ -9,3 +9,6 @@ frontend/dist/
 .env.*
 .env.local
 build/
+
+# vendor: agent skills de referência (não fazem parte do app)
+.skills/
