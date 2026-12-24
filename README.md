@@ -99,6 +99,23 @@ Regras deliberadas:
 
 A IA continua a mesma do chat (`qwen-coder`, `llama`), e cada disparo gera uma task comum consultável em `/api/v1/tasks/{task_id}`.
 
+## Escala visual do cockpit
+
+O cockpit mira o aparelho: no Android os rótulos nunca descem de 11 px, o texto da
+conversa fica em 15 px, os campos aceitam 16 px (evita o zoom do iOS) e os controles
+primários têm alvo de toque de 44 px. As bordas dos campos usam `--line-input`,
+medidas em 3.51:1; `--line` é separador decorativo e não precisa disso.
+
+A medição é reproduzível, não opinião:
+
+```bash
+python tools/measure_contrast.py   # compõe o card translúcido e mede cada par (WCAG 2 + APCA)
+```
+
+Ele calcula a cor real renderizada (gradient rgba sobre o fundo) antes de comparar com
+os limiares WCAG 2 AA — 4.5:1 de texto, 3:1 de fronteira de componente — e reporta a
+lista de reprovados com o valor medido.
+
 ## Motor de navegação
 
 Criar uma sessão isolada:

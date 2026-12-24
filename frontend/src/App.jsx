@@ -699,7 +699,7 @@ function ChatMessage({ message }) {
     <div className={`chat-message ${isAssistant ? 'assistant-message' : 'user-message'}`}>
       {isAssistant ? <div className="message-avatar"><BrandMark small /></div> : <div className="user-avatar">EU</div>}
       <div className="message-body">
-        <span className="message-name">{isAssistant ? <>GISELLE <i>AGENT</i></> : 'VOCÊ'}</span>
+        {isAssistant && <span className="message-name">GISELLE <i>AGENT</i></span>}
         <div className={`message-bubble ${message.failed ? 'message-failed' : ''}`}>{message.content}</div>
         {message.activity?.length > 0 && <details className="thought-stream" open={message.pending}>
           <summary><Activity size={13} /><span>FLUXO DA SOLICITAÇÃO</span><small>{message.pending ? 'EM CURSO' : `${message.activity.length} EVENTOS`}</small><ChevronDown size={13} /></summary>
