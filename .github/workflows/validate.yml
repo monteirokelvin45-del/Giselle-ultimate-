@@ -181,6 +181,18 @@ jobs:
             docker images giselle:ci --format 'imagem: {{.Repository}}:{{.Tag}} ({{.Size}})' >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$result"
+      # Guards the bug class that broke this build once: the Playwright wheel bundles
+      # its own Node binary, and a missing shared library (libatomic.so.1) makes it
+      # unusable even though `pip install playwright` reported success.
+      - name: Check the Playwright driver can run
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint sh giselle:ci -c \
+            '/opt/venv/lib/python3.11/site-packages/playwright/driver/node --version'
+          docker run --rm --entrypoint sh giselle:ci -c \
+            'ls /ms-playwright | grep -q chromium && echo "chromium instalado"'
+
       - name: Boot the stack and probe the real ports
         run: |
           set -euo pipefail

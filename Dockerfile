@@ -19,6 +19,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/opt/venv/bin:$PATH
 
 # Ubuntu 22.04 ships Python 3.10; deadsnakes provides the requested Python 3.11.
+# libatomic1 is required by the Node binary bundled inside the Playwright wheel:
+# without it, `python -m playwright install --with-deps` dies with exit 127
+# ("libatomic.so.1: cannot open shared object file") before it can install the
+# browser libraries it would otherwise fetch for us.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends software-properties-common ca-certificates gnupg \
     && add-apt-repository -y ppa:deadsnakes/ppa \
@@ -27,6 +31,7 @@ RUN apt-get update \
         python3.11 python3.11-venv python3.11-dev \
         nginx supervisor xvfb fluxbox x11vnc novnc python3-websockify \
         fonts-liberation fonts-noto-color-emoji \
+        libatomic1 \
         libnss3 libxss1 libasound2 libatk-bridge2.0-0 libgtk-3-0 \
         libgbm1 libxshmfence1 libxrandr2 libxdamage1 libxcomposite1 \
         libxfixes3 libxext6 libx11-6 libxcb1 libxkbcommon0 \
