@@ -66,7 +66,7 @@ Dois workflows em `.github/workflows/`:
 | **Android debug APK** (`android-debug-apk.yml`) | `npm ci` → testes do cockpit → `npm run android:sync` → `./gradlew assembleDebug` → verificação do APK → artefato `giselle-android-debug-apk` (14 dias) |
 | **Validate Giselle** (`validate.yml`) | 5 jobs: suíte Python (56 testes), cockpit (testes + build Vite + asserção do base `/cockpit/`), ponte Termux (`bash -n` + `tests/test_huawei_node.sh` + testes Python), bundle do Space (gera e inspeciona) e **`docker build` + boot real** com sonda nas rotas do Nginx |
 
-O job de Docker é o que faltava: a imagem sobe com `VNC_PASSWORD`/`BROWSER_API_TOKEN` dummy e o CI exige `2xx/3xx` em `/healthz`, `/readyz`, `/`, `/docs`, `/openapi.json`, `/cockpit/`, `/cockpit.html`, `/api/v1/models` e `/vnc/`, além de `401` em `/api/v1/browser/status` sem token. Pule a construção da imagem num dispatch com o input **Não construir a imagem Docker**.
+O job de Docker é o que faltava: a imagem sobe com `VNC_PASSWORD`/`BROWSER_API_TOKEN` dummy e o CI exige `2xx/3xx` em `/healthz`, `/readyz`, `/`, `/docs`, `/openapi.json`, `/cockpit/`, `/cockpit.html`, `/api/v1/models` e `/vnc/`, além de `401` em `/api/v1/browser/status` e `/api/v1/schedules` sem token. O job também exerce o agendador dentro da imagem: cria um agendamento autenticado, lê a lista, exige o `422` de intervalo inválido e confere que `schedules.json` apareceu em `GISELLE_STATE_DIR`. Pule a construção da imagem num dispatch com o input **Não construir a imagem Docker**.
 
 O build Android usa cache do Gradle (`actions/setup-java` com `cache: gradle`) e `concurrency` cancela runs substituídos da mesma ref. Se o Gradle falhar, o resumo do job traz as últimas linhas do log e um `::error` com a causa; se o Gradle "vencer" sem produzir APK, o step **Verify the APK** falha antes do upload (checa existência, tamanho mínimo e `AndroidManifest.xml` dentro do archive).
 
@@ -87,8 +87,15 @@ Regras deliberadas:
 - **Estados**: `active`, `paused`, `cancelled`. `pause` congela; `resume` marca a próxima execução **um intervalo à frente** em vez de liberar uma rajada de execuções perdidas.
 - **Backoff**: se a submissão for recusada (fila cheia, modelo não permitido), o próximo ciclo espera `intervalo * 2^falhas`, limitado a 1 h. Um gateway keyless sob rate limit não é martelado.
 - **Limite**: 16 agendamentos simultâneos (`429` acima disso), para não esfomear a fila de tasks.
-- **O prompt fica retido na memória do processo**, diferentemente das tasks comuns, que descartam o prompt — um agendamento precisa ser reproduzível. Por isso o `DELETE` é o que de fato apaga, e o `GET` devolve o prompt para o cockpit exibir.
-- **Não sobrevive a reinício**: os agendamentos vivem em memória. Num Hugging Face Space, reinicialização zera a agenda; persistência em disco é um passo seguinte consciente, não um acidente.
+- **O prompt fica retido**, diferentemente das tasks comuns, que descartam o prompt — um agendamento precisa ser reproduzível. Por isso o `DELETE` é o que de fato apaga, e o `GET` devolve o prompt para o cockpit exibir.
+- **Sobrevive a reinício quando há volume persistente.** `GISELLE_STATE_DIR` define onde a agenda é gravada (`schedules.json`, escrita atômica via arquivo temporário + `os.replace`, permissão `0600` porque os prompts podem citar contas e preços). Sem a variável, o caminho `/data` de um Hugging Face Space é usado se existir e for gravável; em qualquer outro lugar a agenda fica só em memória. Um snapshot corrompido é ignorado com aviso — a API sobe vazia em vez de não subir.
+
+  Um reinício **não** libera rajada: ao carregar, toda execução vencida é empurrada um intervalo inteiro à frente, e contadores (`runs`, `failures`, `paused`) são preservados.
+
+  ```yaml
+  # supervisord/nginx à parte, basta dar ao processo um volume montado
+  GISELLE_STATE_DIR=/data
+  ```
 
 A IA continua a mesma do chat (`qwen-coder`, `llama`), e cada disparo gera uma task comum consultável em `/api/v1/tasks/{task_id}`.
 
@@ -221,6 +228,6 @@ O builder recusa diretórios de saída não vazios sem `--force`; com `--force` 
 
 A IA não requer chave paga: usa `https://text.pollinations.ai/openai`, com `qwen-coder` e `llama` permitidos por padrão. Variáveis opcionais: `POLLINATIONS_BASE_URL`, `POLLINATIONS_ALLOWED_MODELS` (separados por vírgulas), `POLLINATIONS_TIMEOUT_SECONDS`, `POLLINATIONS_MAX_RETRIES`, `POLLINATIONS_MAX_CONCURRENCY`, `CORS_ALLOW_ORIGINS`, `HARDWARE_NODE_TOKEN` (ativa a ponte Termux; mínimo 32 caracteres).
 
-Configuração do browser: `BROWSER_API_TOKEN`, `BROWSER_HEADLESS` (padrão `false`), `BROWSER_MAX_SESSIONS` (2), `BROWSER_SESSION_IDLE_SECONDS` (1800), `BROWSER_NAVIGATION_TIMEOUT_MS` (25000), `BROWSER_ACTION_TIMEOUT_MS` (8000), `BROWSER_MAX_AX_NODES` (1200), `BROWSER_MAX_MARKS` (150) e, opcionalmente, `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. `DISPLAY` usa `:99` no contêiner.
+Configuração do browser: `BROWSER_API_TOKEN`, `BROWSER_HEADLESS` (padrão `false`), `BROWSER_MAX_SESSIONS` (2), `BROWSER_SESSION_IDLE_SECONDS` (1800), `BROWSER_NAVIGATION_TIMEOUT_MS` (25000), `BROWSER_ACTION_TIMEOUT_MS` (8000), `BROWSER_MAX_AX_NODES` (1200), `BROWSER_MAX_MARKS` (150) e, opcionalmente, `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. Persistência da agenda: `GISELLE_STATE_DIR` (sem ele, usa `/data` se existir e for gravável; caso contrário a agenda vive só em memória). `DISPLAY` usa `:99` no contêiner.
 
 A imagem instala a versão de Chromium correspondente ao Playwright durante o build. A disponibilidade da IA depende do gateway público Pollinations.

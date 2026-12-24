@@ -196,10 +196,12 @@ jobs:
       - name: Boot the stack and probe the real ports
         run: |
           set -euo pipefail
+          API_TOKEN="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"
           docker run -d --name giselle \
             -p 7860:7860 \
             -e VNC_PASSWORD='CiPass12' \
-            -e BROWSER_API_TOKEN="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')" \
+            -e GISELLE_STATE_DIR=/tmp/gis-state \
+            -e BROWSER_API_TOKEN="$API_TOKEN" \
             giselle:ci
           ready=0
           for _ in $(seq 1 60); do
@@ -231,5 +233,31 @@ jobs:
           echo "/api/v1/browser/status (sem token) -> $code"
           echo "| \`/api/v1/browser/status\` sem token | $code (esperado 401) |" >> "$GITHUB_STEP_SUMMARY"
           [[ "$code" == "401" ]] || status=1
+          # Schedules: closed to anonymous callers, working for the operator, and
+          # persisted to GISELLE_STATE_DIR inside the real image.
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 http://127.0.0.1:7860/api/v1/schedules)
+          echo "/api/v1/schedules (sem token) -> $code"
+          echo "| \`/api/v1/schedules\` sem token | $code (esperado 401) |" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$code" == "401" ]] || status=1
+          auth="Authorization: Bearer $API_TOKEN"
+          created=$(curl -s --max-time 15 -X POST http://127.0.0.1:7860/api/v1/schedules \
+            -H "$auth" -H 'Content-Type: application/json' \
+            -d '{"prompt":"validacao CI do agendador","interval_seconds":3600}')
+          sid=$(printf '%s' "$created" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("schedule_id",""))' 2>/dev/null || true)
+          count=$(curl -s --max-time 15 -H "$auth" http://127.0.0.1:7860/api/v1/schedules \
+            | python3 -c 'import sys,json;print(len(json.load(sys.stdin).get("schedules",[])))' 2>/dev/null || echo 0)
+          echo "POST /api/v1/schedules -> id=${sid:0:12}…  lista=$count"
+          sleep 2
+          persisted=$(docker exec giselle test -f /tmp/gis-state/schedules.json && echo sim || echo nao)
           docker rm -f giselle >/dev/null 2>&1 || true
+          if [[ -z "$sid" || "$count" -lt 1 || "$persisted" != "sim" ]]; then
+            echo "::error title=Agendador na imagem::schedule_id='$sid' lista=$count persistido=$persisted"
+            echo "| \`/api/v1/schedules\` autenticado | falhou (id='$sid', lista=$count, persistido=$persisted) |" >> "$GITHUB_STEP_SUMMARY"
+            status=1
+          else
+            echo "| \`/api/v1/schedules\` autenticado | criado + listado + persistido em GISELLE_STATE_DIR |" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$status" -eq 0 ]]; then
+            echo '### Boot OK: todas as rotas responderam e o agendador persistiu' >> "$GITHUB_STEP_SUMMARY"
+          fi
           exit "$status"

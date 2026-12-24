@@ -17,7 +17,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Literal, Protocol
+from typing import Any, AsyncIterator, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -593,11 +593,13 @@ class TaskScheduler:
         *,
         tick_seconds: float = DEFAULT_TICK_SECONDS,
         max_backoff_seconds: int = MAX_BACKOFF_SECONDS,
+        store: ScheduleStore | None = None,
     ) -> None:
         self._orchestrator = orchestrator
         self._default_model = default_model
         self._tick_seconds = tick_seconds
         self._max_backoff_seconds = max_backoff_seconds
+        self._store = store
         self._schedules: dict[str, ScheduleRecord] = {}
         self._worker: asyncio.Task[None] | None = None
         self._closed = False
@@ -605,7 +607,33 @@ class TaskScheduler:
     def start(self) -> None:
         if self._worker is not None:
             return
+        self.restore()
         self._worker = asyncio.create_task(self._loop(), name="giselle-task-scheduler")
+
+    def restore(self) -> int:
+        """Reload the persisted agenda; a bad file leaves the scheduler empty."""
+        if self._store is None:
+            return 0
+        try:
+            records = self._store.load()
+        except OSError:
+            logger.exception("Could not read the schedule file; starting with no schedules")
+            return 0
+        self._schedules = {
+            record.id: record for record in records[: self.MAX_SCHEDULES]
+        }
+        if self._schedules:
+            logger.info("Restored %d schedule(s) from disk", len(self._schedules))
+        return len(self._schedules)
+
+    def _persist(self) -> None:
+        if self._store is None:
+            return
+        try:
+            self._store.save(list(self._schedules.values()))
+        except OSError:
+            # Losing the snapshot must not stop the agenda from running.
+            logger.exception("Could not persist schedules")
 
     async def close(self) -> None:
         self._closed = True
@@ -636,6 +664,7 @@ class TaskScheduler:
             next_run_at=now,
         )
         self._schedules[record.id] = record
+        self._persist()
         return record.public()
 
     def list(self) -> list[dict[str, Any]]:
@@ -652,6 +681,7 @@ class TaskScheduler:
         # Resuming must not release a burst of accumulated missed runs.
         if target == "active":
             record.next_run_at = time.time() + record.interval_seconds
+        self._persist()
         return record.public()
 
     async def run_now(self, schedule_id: str) -> dict[str, Any]:
@@ -665,6 +695,7 @@ class TaskScheduler:
         record = self._require(schedule_id)
         record.status = "cancelled"
         self._schedules.pop(schedule_id, None)
+        self._persist()
         return {"schedule_id": record.id, "status": "cancelled"}
 
     def _require(self, schedule_id: str) -> ScheduleRecord:
@@ -707,6 +738,7 @@ class TaskScheduler:
             record.consecutive_failures += 1
             record.last_status = "failed"
         record.next_run_at = record.last_run_at + self._next_delay(record)
+        self._persist()
 
     async def _loop(self) -> None:
         while True:
@@ -719,6 +751,135 @@ class TaskScheduler:
                     await self._fire(record)
             except asyncio.CancelledError:
                 raise
+
+
+class ScheduleStore:
+    """JSON snapshot of the schedule table, so a restart keeps the agenda.
+
+    A Hugging Face Space restarts on redeploy and on idle timeout; without this
+    an operator's schedules would silently disappear. Only the schedule table is
+    persisted - never task history, prompts of one-shot tasks, or credentials.
+    """
+
+    VERSION = 1
+
+    def __init__(self, path: str) -> None:
+        self._path = path
+
+    def load(self) -> list[ScheduleRecord]:
+        try:
+            with open(self._path, encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as exc:
+            # A corrupt snapshot must not keep the whole API from starting.
+            logger.warning("Ignoring unreadable schedule file (%s)", type(exc).__name__)
+            return []
+        entries = payload.get("schedules") if isinstance(payload, dict) else None
+        if not isinstance(entries, list):
+            logger.warning("Schedule file has no schedule list; starting empty")
+            return []
+        now = time.time()
+        records: list[ScheduleRecord] = []
+        for entry in entries:
+            record = _schedule_from_snapshot(entry)
+            if record is None:
+                continue
+            # Restarts must not release a burst of runs missed while offline.
+            if record.next_run_at <= now:
+                record.next_run_at = now + record.interval_seconds
+            records.append(record)
+        return records
+
+    def save(self, records: list[ScheduleRecord]) -> None:
+        payload = {
+            "version": self.VERSION,
+            "saved_at": time.time(),
+            "schedules": [_schedule_to_snapshot(record) for record in records],
+        }
+        directory = os.path.dirname(self._path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        # Write to a sibling file first: a crash mid-write leaves the old
+        # snapshot intact instead of a truncated one.
+        tmp_path = f"{self._path}.tmp"
+        # 0600 because prompts stored here may name accounts or prices.
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, self._path)
+        except OSError:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+
+
+def _schedule_to_snapshot(record: ScheduleRecord) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "prompt": record.prompt,
+        "model": record.model,
+        "interval_seconds": record.interval_seconds,
+        "status": record.status,
+        "created_at": record.created_at,
+        "next_run_at": record.next_run_at,
+        "last_run_at": record.last_run_at,
+        "last_task_id": record.last_task_id,
+        "last_status": record.last_status,
+        "runs": record.runs,
+        "failures": record.failures,
+        "consecutive_failures": record.consecutive_failures,
+    }
+
+
+def _schedule_from_snapshot(entry: Any) -> ScheduleRecord | None:
+    if not isinstance(entry, dict):
+        return None
+    try:
+        prompt = ScheduleRequest(prompt=str(entry["prompt"])).prompt
+        interval = ScheduleRequest(prompt="placeholder value", interval_seconds=int(entry["interval_seconds"])).interval_seconds
+        status_value = entry.get("status", "active")
+        if status_value not in {"active", "paused"}:
+            status_value = "paused"
+        return ScheduleRecord(
+            id=str(entry["id"]),
+            prompt=prompt,
+            model=str(entry.get("model") or "")[:80],
+            interval_seconds=interval,
+            status=cast(Any, status_value),
+            created_at=float(entry.get("created_at", time.time())),
+            next_run_at=float(entry.get("next_run_at", time.time())),
+            last_run_at=float(entry["last_run_at"]) if entry.get("last_run_at") else None,
+            last_task_id=str(entry["last_task_id"]) if entry.get("last_task_id") else None,
+            last_status=str(entry["last_status"]) if entry.get("last_status") else None,
+            runs=int(entry.get("runs", 0)),
+            failures=int(entry.get("failures", 0)),
+            consecutive_failures=int(entry.get("consecutive_failures", 0)),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        logger.warning("Skipping invalid schedule entry (%s)", type(exc).__name__)
+        return None
+
+
+def _default_schedule_state_path() -> str | None:
+    """Resolve where schedules are persisted.
+
+    GISELLE_STATE_DIR is authoritative. Otherwise a Hugging Face Space exposes a
+    persistent writable volume at /data, so use it when it exists. Returning
+    None means "memory only", which is the behaviour everywhere else.
+    """
+    configured = os.getenv("GISELLE_STATE_DIR", "").strip()
+    if configured:
+        return os.path.join(configured, "schedules.json")
+    if os.path.isdir("/data") and os.access("/data", os.W_OK | os.X_OK):
+        return "/data/schedules.json"
+    return None
 
 
 @dataclass(slots=True)
@@ -903,7 +1064,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     chat_service = ChatCompletionService(gateway, settings)
     task_orchestrator = TaskOrchestrator(chat_service)
     task_orchestrator.start(worker_count=2)
-    task_scheduler = TaskScheduler(task_orchestrator, default_model=settings.allowed_models[0])
+    state_path = _default_schedule_state_path()
+    task_scheduler = TaskScheduler(
+        task_orchestrator,
+        default_model=settings.allowed_models[0],
+        store=ScheduleStore(state_path) if state_path else None,
+    )
     task_scheduler.start()
     browser_agent = AgentBrowserWorker(browser_manager, planner=gateway)
     browser_agent.start()
@@ -968,6 +1134,7 @@ async def index() -> dict[str, Any]:
         "chat_completions": "/api/v1/chat/completions",
         "browser_control": "/api/v1/browser",
         "agent_browser": "/api/v1/agent-browser",
+        "schedules": "/api/v1/schedules",
     }
 
 
@@ -978,7 +1145,15 @@ async def health() -> dict[str, str]:
 
 @app.get("/readyz", tags=["system"])
 async def readiness(request: Request) -> dict[str, str]:
-    if not all(hasattr(request.app.state, name) for name in ("chat_service", "browser_agent", "task_orchestrator")):
+    required = (
+        "chat_service",
+        "browser_agent",
+        "task_orchestrator",
+        # The schedule routes read this state; without it they would raise 500
+        # instead of reporting that the service is still starting.
+        "task_scheduler",
+    )
+    if not all(hasattr(request.app.state, name) for name in required):
         raise HTTPException(status_code=503, detail="Service is starting")
     return {"status": "ready"}
 
