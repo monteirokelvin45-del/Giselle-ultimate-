@@ -137,8 +137,31 @@ jobs:
     if: ${{ !inputs.skip_docker }}
     steps:
       - uses: actions/checkout@v5
+      # The runner log lives on a host that external tooling may not reach, so the
+      # decisive lines are also emitted as an annotation and into the step summary.
       - name: Build the image
-        run: docker build -t giselle:ci .
+        shell: bash
+        run: |
+          set +e
+          docker build --progress=plain -t giselle:ci . >"$RUNNER_TEMP/docker-build.log" 2>&1
+          result=$?
+          if [[ $result -ne 0 ]]; then
+            diagnostic="$(grep -E '^(E:|ERROR|ERROR \[|failed to solve|unable to|Unable to locate|dpkg:|W:|No provisioner|gpg|E: Failed)' "$RUNNER_TEMP/docker-build.log" | tail -n 10 | tr '\n' ' ' | cut -c1-900)"
+            if [[ -z "$diagnostic" ]]; then
+              diagnostic="$(tail -n 10 "$RUNNER_TEMP/docker-build.log" | tr '\n' ' ' | cut -c1-900)"
+            fi
+            echo "::error title=Docker image build::$diagnostic"
+            {
+              echo '### Docker image build failed'
+              echo '```text'
+              tail -n 100 "$RUNNER_TEMP/docker-build.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '### Docker image build succeeded' >> "$GITHUB_STEP_SUMMARY"
+            docker images giselle:ci --format 'imagem: {{.Repository}}:{{.Tag}} ({{.Size}})' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$result"
       - name: Boot the stack and probe the real ports
         run: |
           set -euo pipefail
