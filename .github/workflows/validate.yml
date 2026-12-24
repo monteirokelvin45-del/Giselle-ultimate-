@@ -161,6 +161,15 @@ jobs:
               diagnostic="$(tail -n 10 "$RUNNER_TEMP/docker-build.log" | tr '\n' ' ' | cut -c1-900)"
             fi
             echo "::error title=Docker image build::$diagnostic"
+            # Annotations are readable through the REST API even when the raw job
+            # log host is not, so mirror the decisive log lines one per annotation.
+            tail -n 12 "$RUNNER_TEMP/docker-build.log" | while IFS= read -r line; do
+              clean="${line//$'\r'/}"
+              # % is the escape character inside workflow commands.
+              clean="${clean//%/%25}"
+              [[ -z "$clean" ]] && continue
+              echo "::error title=docker-log::${clean:0:300}"
+            done
             {
               echo '### Docker image build failed'
               echo '```text'
