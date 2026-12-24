@@ -36,8 +36,15 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY requirements.txt ./requirements.txt
+# Split into separate instructions so a failing layer names itself in the
+# build log instead of surfacing a bare "exit code: 127" for the whole chain.
 RUN python -m pip install --upgrade pip \
-    && python -m pip install -r requirements.txt \
+    && python -m pip install -r requirements.txt
+
+# --with-deps needs apt lists, so update in this same layer; the lists are
+# removed here too, otherwise the cleanup would land in a later layer and
+# would not reclaim any space.
+RUN apt-get update \
     && python -m playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 

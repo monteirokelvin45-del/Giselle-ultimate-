@@ -69,6 +69,16 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+      # tests/test_hardware_bridge.py imports fastapi/pydantic and loads server_core,
+      # so this job needs the Python dependencies installed like the backend job.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
       - name: Shell syntax
         run: bash -n huawei_node.sh
       - name: Bridge and idempotency tests
@@ -146,7 +156,7 @@ jobs:
           docker build --progress=plain -t giselle:ci . >"$RUNNER_TEMP/docker-build.log" 2>&1
           result=$?
           if [[ $result -ne 0 ]]; then
-            diagnostic="$(grep -E '^(E:|ERROR|ERROR \[|failed to solve|unable to|Unable to locate|dpkg:|W:|No provisioner|gpg|E: Failed)' "$RUNNER_TEMP/docker-build.log" | tail -n 10 | tr '\n' ' ' | cut -c1-900)"
+            diagnostic="$(grep -E '(not found|command not found|exit code: 12[0-9]|^E: |^W: |Unable to locate|failed to solve|^ERROR|dpkg:|Could not|no such file)' "$RUNNER_TEMP/docker-build.log" | tail -n 10 | tr '\n' ' ' | cut -c1-900)"
             if [[ -z "$diagnostic" ]]; then
               diagnostic="$(tail -n 10 "$RUNNER_TEMP/docker-build.log" | tr '\n' ' ' | cut -c1-900)"
             fi
