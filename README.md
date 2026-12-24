@@ -41,7 +41,7 @@ O Vite expõe `0.0.0.0:5173` e usa caminhos relativos para API e noVNC; `VITE_GI
 
 ## APK Android debug (Capacitor)
 
-O cliente React também pode ser empacotado como app Android nativa com Capacitor. Requisitos locais: Node 20+, JDK 17, Android SDK Platform 35 e Android Build Tools; aceite as licenças do SDK. Na pasta do projeto:
+O cliente React também pode ser empacotado como app Android nativa com Capacitor. Requisitos locais: Node 20+, JDK 21, Android SDK Platform 35 e Android Build Tools; aceite as licenças do SDK. Na pasta do projeto:
 
 ```bash
 npm ci --prefix frontend
