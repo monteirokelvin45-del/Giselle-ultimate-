@@ -12,6 +12,9 @@ frontend/node_modules
 frontend/node_modules/**
 frontend/dist
 frontend/dist/**
+# The Docker image only needs the compiled web cockpit; Gradle never runs here.
+frontend/android
+frontend/android/**
 build
 build/**
 coverage

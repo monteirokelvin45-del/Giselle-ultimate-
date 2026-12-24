@@ -27,6 +27,11 @@ SKIP_PARTS = {
     ".git", ".venv", "venv", "node_modules", "dist", "build", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".ruff_cache",
 }
+# Top-level frontend entry excluded from a Docker Space bundle. The Capacitor
+# project only exists so CI can run Gradle and produce an APK; `npm run build`
+# never reads it, so shipping frontend/android/ would upload ~1 MB of Gradle
+# wrapper binaries and launcher PNGs to the Hub on every deploy.
+FRONTEND_SKIP_DIRS = {"android"}
 
 
 class SpaceBuildError(RuntimeError):
@@ -61,6 +66,9 @@ def _copy_frontend(source: Path, staging: Path) -> None:
     for item in frontend.rglob("*"):
         relative = item.relative_to(frontend)
         if any(part in SKIP_PARTS for part in relative.parts):
+            continue
+        # Skip the native Android project wholesale (see FRONTEND_SKIP_DIRS).
+        if relative.parts and relative.parts[0] in FRONTEND_SKIP_DIRS:
             continue
         if item.is_symlink():
             raise SpaceBuildError(f"symlinks are not allowed in frontend/: {relative}")

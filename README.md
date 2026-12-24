@@ -50,9 +50,24 @@ npm run android:debug --prefix frontend
 
 O APK debug assinado com a chave de desenvolvimento fica em `frontend/android/app/build/outputs/apk/debug/app-debug.apk`. Instalação via ADB: `adb install -r frontend/android/app/build/outputs/apk/debug/app-debug.apk`.
 
+Sem toolchain local: o workflow **Android debug APK** publica o mesmo arquivo como artefato `giselle-android-debug-apk` (retenção de 14 dias). O GitHub entrega artefatos em `.zip` — descompacte para obter o `app-debug.apk`. A página do run e o zip direto aparecem no resumo do job **Publish the download link**.
+
 Na primeira abertura, vá a **Configurações → Servidor da Giselle** e informe a origem HTTPS do backend publicado, por exemplo `https://seu-space.hf.space`. Depois configure o `BROWSER_API_TOKEN` nesta app. O URL do servidor fica no armazenamento local do aparelho; HTTP é recusado, exceto `http://10.0.2.2` para o Android Emulator. Para permitir as chamadas cross-origin da app, inclua `https://localhost` em `CORS_ALLOW_ORIGINS` no backend/Space. A app nativa usa bundle local; a API/IA e o noVNC continuam sendo serviços do backend remoto.
 
 O build Android usa `npm run build:android` (Vite com raiz local) e `npx cap sync android`. O `npm run build` normal continua produzindo a PWA com prefixo `/cockpit/` para Nginx.
+
+## CI e validação
+
+Dois workflows em `.github/workflows/`:
+
+| Workflow | O que roda |
+| --- | --- |
+| **Android debug APK** (`android-debug-apk.yml`) | `npm ci` → testes do cockpit → `npm run android:sync` → `./gradlew assembleDebug` → verificação do APK → artefato `giselle-android-debug-apk` (14 dias) |
+| **Validate Giselle** (`validate.yml`) | 5 jobs: suíte Python (56 testes), cockpit (testes + build Vite + asserção do base `/cockpit/`), ponte Termux (`bash -n` + `tests/test_huawei_node.sh` + testes Python), bundle do Space (gera e inspeciona) e **`docker build` + boot real** com sonda nas rotas do Nginx |
+
+O job de Docker é o que faltava: a imagem sobe com `VNC_PASSWORD`/`BROWSER_API_TOKEN` dummy e o CI exige `2xx/3xx` em `/healthz`, `/readyz`, `/`, `/docs`, `/openapi.json`, `/cockpit/`, `/cockpit.html`, `/api/v1/models` e `/vnc/`, além de `401` em `/api/v1/browser/status` sem token. Pule a construção da imagem num dispatch com o input **Não construir a imagem Docker**.
+
+O build Android usa cache do Gradle (`actions/setup-java` com `cache: gradle`) e `concurrency` cancela runs substituídos da mesma ref. Se o Gradle falhar, o resumo do job traz as últimas linhas do log e um `::error` com a causa; se o Gradle "vencer" sem produzir APK, o step **Verify the APK** falha antes do upload (checa existência, tamanho mínimo e `AndroidManifest.xml` dentro do archive).
 
 ## Motor de navegação
 
@@ -143,7 +158,9 @@ O `chooser` passa `com.android.phone.extra.slot` ao intent do discador como dica
 
 ### Validação e limites
 
-Testes locais: `bash -n huawei_node.sh`, `bash tests/test_huawei_node.sh`, `npm --prefix frontend test` e `python -m unittest discover -s tests -v`. A integração de IA usa um servidor OpenAI-compatible local de teste (inclui retry); não consulta o modelo Pollinations real. A suite cobre fila autenticada, aprovações, idempotência/expiração e APIs simuladas — **não** valida chamadas, wake-lock, runit, Termux:Boot, toque físico nem menus no aparelho. A execução real no nova Y62/EMUI 12 ainda precisa ser feita no dispositivo. Docker da Fase 3 também permanece sem validação local.
+Testes locais: `bash -n huawei_node.sh`, `bash tests/test_huawei_node.sh`, `npm --prefix frontend test` e `python -m unittest discover -s tests -v`. A integração de IA usa um servidor OpenAI-compatible local de teste (inclui retry); não consulta o modelo Pollinations real. A suite cobre fila autenticada, aprovações, idempotência/expiração e APIs simuladas — **não** valida chamadas, wake-lock, runit, Termux:Boot, toque físico nem menus no aparelho. A execução real no nova Y62/EMUI 12 ainda precisa ser feita no dispositivo. A imagem Docker e o bundle do Space passaram a ser validados no CI (workflow **Validate Giselle**), não apenas localmente.
+
+Nota sobre flake: `tests/test_server_core.py` e `tests/test_hardware_bridge.py` exercitam leases e filas com janelas reais de 1 segundo (`claim(timeout_seconds=1)`, expiração de lease). Sob contenção forte de CPU essas janelas podem estourar e um teste falhar isoladamente. Isso apareceu uma vez em máquina compartilhada (rodando `npm ci` em paralelo) e não se reproduziu em 7 execuções seguintes. Antes de tratar como defeito, rode `python -m unittest discover -s tests` isoladamente.
 
 ## Cockpit operacional e Espaços
 
@@ -157,7 +174,7 @@ O nó Huawei oferece a ponte autenticada para ações GSM, TAP e TTS locais, mas
 
 ## Fase 5 — gerar e preparar o Hugging Face Space
 
-`space_builder.py` monta uma pasta de deploy limpa com Dockerfile, Nginx, FastAPI, cockpit, driver móvel e metadata Hugging Face (`sdk: docker`, `app_port: 7860`). `bootstrap_giselle.py` é o lançador Python de um comando para instalação/verificações, testes, build e bundle; com `--archive caminho.tar.gz` cria um arquivo do bundle limpo. Não copia `.env`, `.git`, caches, dependências Node nem os diretórios de build. A preparação funciona offline após dependências; a criação do Space no Hub e o upload são etapas autenticadas separadas.
+`space_builder.py` monta uma pasta de deploy limpa com Dockerfile, Nginx, FastAPI, cockpit, driver móvel e metadata Hugging Face (`sdk: docker`, `app_port: 7860`). `bootstrap_giselle.py` é o lançador Python de um comando para instalação/verificações, testes, build e bundle; com `--archive caminho.tar.gz` cria um arquivo do bundle limpo. Não copia `.env`, `.git`, caches, dependências Node nem os diretórios de build — e também exclui `frontend/android/`, já que um Space Docker nunca roda Gradle (isso corta 53 arquivos / ~280 KB, incluindo o JAR do wrapper, de cada upload: o bundle passa de 83 para 30 arquivos). O mesmo caminho está no `.dockerignore` para manter pequeno o contexto de build local. A preparação funciona offline após dependências; a criação do Space no Hub e o upload são etapas autenticadas separadas.
 
 Para executar o bootstrap completo (Python, npm, testes, build Vite e bundle Space):
 

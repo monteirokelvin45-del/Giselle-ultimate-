@@ -4,15 +4,22 @@ on:
   push:
     branches:
       - arena/50043c6c-giselle-ultimate
+      - arena/cb0d03fe-giselle-ultimate
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Builds of the same ref no longer queue behind each other.
+concurrency:
+  group: android-debug-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   assemble-debug:
     name: Build Capacitor Android debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@v5
@@ -29,6 +36,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          # Gradle re-downloads ~150 MB of dependencies otherwise.
+          cache: gradle
+          cache-dependency-path: |
+            frontend/android/build.gradle
+            frontend/android/app/build.gradle
+            frontend/android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -65,10 +78,64 @@ jobs:
           fi
           exit "$result"
 
+      # Catch a silent "BUILD SUCCESSFUL but no/wrong artifact" before upload.
+      - name: Verify the APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="frontend/android/app/build/outputs/apk/debug/app-debug.apk"
+          if [[ ! -f "$apk" ]]; then
+            echo "::error title=APK ausente::Gradle terminou sem produzir $apk"
+            exit 1
+          fi
+          bytes=$(stat -c%s "$apk")
+          # A debug APK for this app is ~3.8 MB; anything tiny means a broken build.
+          if (( bytes < 500000 )); then
+            echo "::error title=APK suspeito::$apk tem apenas $bytes bytes"
+            exit 1
+          fi
+          if ! unzip -l "$apk" | grep -q 'AndroidManifest.xml'; then
+            echo "::error title=APK inválido::AndroidManifest.xml não encontrado no archive"
+            exit 1
+          fi
+          echo "APK OK: $bytes bytes"
+          {
+            echo "### APK debug gerado"
+            echo ""
+            echo "| Campo | Valor |"
+            echo "| --- | --- |"
+            echo "| Arquivo | \`$apk\` |"
+            echo "| Tamanho | $bytes bytes |"
+            echo "| Pacote | \`com.giselle.cockpit\` |"
+            echo "| Assinatura | debug (chave de desenvolvimento) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload debug APK
-        uses: actions/upload-artifact@v4
+        id: upload
+        uses: actions/upload-artifact@v7
         with:
           name: giselle-android-debug-apk
           path: frontend/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish the download link
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo ""
+            echo "### Baixar"
+            echo ""
+            echo "O GitHub entrega artefatos como **.zip** — descompacte para obter o \`app-debug.apk\`."
+            echo ""
+            echo "- Página do run (seção *Artifacts*): <https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}>"
+            if [[ -n "${{ steps.upload.outputs.artifact-id }}" ]]; then
+              echo "- Zip direto: <https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/${{ steps.upload.outputs.artifact-id }}/zip>"
+              echo "- Artefato: \`${{ steps.upload.outputs.artifact-id }}\` · expira em 14 dias"
+            fi
+            echo ""
+            echo '```bash'
+            echo 'adb install -r app-debug.apk   # exige permitir apps desconhecidos'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
