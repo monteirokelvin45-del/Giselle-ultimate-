@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { API_BASE_STORAGE_KEY, normalizeApiBase, resolveApiUrl } from './api-base.js';
+import {
+  API_BASE_STORAGE_KEY, describeApiFailure, hasConfiguredServer, normalizeApiBase, resolveApiUrl,
+} from './api-base.js';
 import { buildSpaceFrame } from './space-frame.js';
 import {
   Activity, AppWindow, ArrowRight, ArrowUpRight, BadgeCheck, Calculator, Check,
@@ -13,6 +15,9 @@ import {
 
 const API_TOKEN_KEY = 'giselle-browser-token';
 const isNativeApp = () => Capacitor.isNativePlatform();
+const configuredServerBase = () => {
+  try { return normalizeApiBase(localStorage.getItem(API_BASE_STORAGE_KEY) || ''); } catch { return ''; }
+};
 const backendUrl = (path) => resolveApiUrl(path, {
   native: isNativeApp(),
   baseUrl: localStorage.getItem(API_BASE_STORAGE_KEY) || '',
@@ -159,6 +164,13 @@ export default function App() {
   }, [callApi, token]);
 
   const refreshBrowserStatus = useCallback(async () => {
+    // A native build with no server configured is not an "offline API": nothing
+    // can be reached yet, and saying otherwise sent users hunting for a outage.
+    if (!hasConfiguredServer({ native: isNativeApp() })) {
+      setHealth('unconfigured');
+      setBrowserStatus(null);
+      return;
+    }
     try {
       const healthResponse = await fetch(backendUrl('/healthz'));
       setHealth(healthResponse.ok ? 'online' : 'offline');
@@ -335,6 +347,23 @@ export default function App() {
     event?.preventDefault();
     const content = chatInput.trim();
     if (!content || chatBusy) return;
+    if (!hasConfiguredServer({ native: isNativeApp() })) {
+      // Ask for the one missing thing instead of pretending the AI failed.
+      setMessages((current) => [...current, {
+        id: crypto.randomUUID(), role: 'user', content,
+      }, {
+        id: crypto.randomUUID(), role: 'assistant', failed: true,
+        content: 'A Giselle ainda não sabe onde fica o servidor. Informe a origem HTTPS do backend em Configurações e tente de novo — nenhuma mensagem saiu deste aparelho.',
+        activity: [
+          { label: 'Pedido recebido pelo cockpit', status: 'done' },
+          { label: 'Nenhum pedido foi enviado — falta configurar o servidor', status: 'failed' },
+        ],
+      }]);
+      setChatInput('');
+      navTo('settings');
+      notify('Configure o URL do servidor para conversar.', 'error');
+      return;
+    }
     const userMessage = { id: crypto.randomUUID(), role: 'user', content };
     const assistantId = crypto.randomUUID();
     const prior = messages.filter((message) => !message.pending).slice(-12).map(({ role, content: text }) => ({ role, content: text }));
@@ -366,8 +395,13 @@ export default function App() {
         setMessages((current) => current.map((message) => message.id === assistantId ? { ...message, content: `Espaço “${space.title}” criado e salvo neste dispositivo. Abra a aba Espaços para usar.`, pending: false, activity: [{ label: 'Pedido recebido pelo cockpit', status: 'done' }, { label: 'Especificação gerada e validada pelo servidor', status: 'done' }, { label: 'Espaço salvo neste dispositivo', status: 'done' }] } : message));
         notify('Mini-app criado a partir da sua ordem.');
       } catch (error) {
-        setMessages((current) => current.map((message) => message.id === assistantId ? { ...message, content: `Não consegui criar o Espaço. ${error.message}`, pending: false, failed: true, activity: [{ label: 'Pedido recebido pelo cockpit', status: 'done' }, { label: 'Geração ou validação do Espaço falhou', status: 'failed' }] } : message));
-        notify(error.message || 'Não foi possível criar o mini-app.', 'error');
+        const narrative = failureNarrative(error);
+        const lastStep = narrative.attempted
+          ? { label: 'Geração ou validação do Espaço falhou', status: 'failed' }
+          : narrative.activity[1];
+        setMessages((current) => current.map((message) => message.id === assistantId ? { ...message, content: `Não consegui criar o Espaço. ${narrative.headline} ${narrative.detail}`, pending: false, failed: true, activity: [{ label: 'Pedido recebido pelo cockpit', status: 'done' }, lastStep] } : message));
+        notify(narrative.headline, 'error');
+        if (narrative.needsServer) navTo('settings');
       } finally {
         setChatBusy(false);
         setSpaceBusy(false);
@@ -391,7 +425,9 @@ export default function App() {
       const answer = result.data?.choices?.[0]?.message?.content || 'Não recebi texto do provedor. Tente novamente.';
       setMessages((current) => current.map((message) => message.id === assistantId ? { ...message, content: answer, pending: false, activity: [{ label: 'Pedido recebido pelo cockpit', status: 'done' }, { label: 'Gateway Pollinations respondeu', status: 'done' }, { label: 'Resposta adicionada à conversa', status: 'done' }] } : message));
     } catch (error) {
-      setMessages((current) => current.map((message) => message.id === assistantId ? { ...message, content: `Não consegui falar com a IA agora. ${error.message}`, pending: false, failed: true, activity: [{ label: 'Pedido recebido pelo cockpit', status: 'done' }, { label: 'Não foi possível obter resposta do gateway', status: 'failed' }] } : message));
+      const narrative = failureNarrative(error);
+      setMessages((current) => current.map((message) => message.id === assistantId ? { ...message, content: narrative.content, pending: false, failed: true, activity: narrative.activity } : message));
+      if (narrative.needsServer) navTo('settings');
     } finally {
       setChatBusy(false);
     }
@@ -498,7 +534,23 @@ export default function App() {
   const navTo = (id) => setActiveTab(id);
 
   const activeLabel = useMemo(() => [...NAV_ITEMS, { id: 'approvals', label: 'Aprovações' }, { id: 'settings', label: 'Configurações' }].find((item) => item.id === activeTab)?.label || 'Cockpit', [activeTab]);
-  const connectionLabel = health === 'online' ? 'Sistema ativo' : health === 'checking' ? 'A ligar…' : health === 'token-needed' ? 'Token necessário' : 'API offline';
+  const connectionLabel = health === 'online' ? 'Sistema ativo' : health === 'checking' ? 'A ligar…' : health === 'token-needed' ? 'Token necessário' : health === 'unconfigured' ? 'Servidor não configurado' : 'API offline';
+  const serverReady = health === 'online' || health === 'checking' || health === 'token-needed';
+  // One place turns a thrown error into an honest transcript: a config problem
+  // never gets reported as a gateway problem.
+  const failureNarrative = (error) => {
+    const info = describeApiFailure(error, { baseUrl: configuredServerBase() });
+    return {
+      content: `${info.headline} ${info.detail}`,
+      activity: [
+        { label: 'Pedido recebido pelo cockpit', status: 'done' },
+        info.attempted
+          ? { label: info.kind === 'network' ? 'Servidor inacessível — nenhum pacote respondeu' : `Backend respondeu com erro${typeof error?.status === 'number' ? ` ${error.status}` : ''}`, status: 'failed' }
+          : { label: 'Nenhum pedido foi enviado — falta configurar o servidor', status: 'failed' },
+      ],
+      needsServer: info.kind === 'config',
+    };
+  };
 
   return (
     <div className="app-shell">
@@ -535,7 +587,7 @@ export default function App() {
           <button className="mobile-brand" onClick={() => navTo('home')} aria-label="Ir ao cockpit"><BrandMark small /><span>giselle</span></button>
           <div className="breadcrumb"><span>WORKSPACE</span><ArrowRight size={13} /><strong>{activeLabel}</strong></div>
           <div className="topbar-actions">
-            <div className={`system-pill ${health === 'online' ? 'system-pill-live' : ''}`}><span className="status-dot" />{connectionLabel}</div>
+            <button type="button" className={`system-pill system-pill-button ${health === 'online' ? 'system-pill-live' : ''}`} onClick={() => (health === 'online' ? refreshBrowserStatus() : navTo('settings'))} title={health === 'online' ? 'Reverificar' : 'Abrir configurações'}><span className="status-dot" />{connectionLabel}</button>
             <button className="approval-topbar-button" onClick={() => navTo('approvals')} type="button"><ShieldCheck size={15} /><span>Aprovações</span>{approvals.length > 0 && <i>{approvals.length}</i>}</button>
             <button className="topbar-avatar" onClick={() => navTo('settings')} aria-label="Configurações"><span>G</span></button>
           </div>
@@ -607,9 +659,10 @@ function HomeView({ messages, input, setInput, onSubmit, busy, chatScrollRef, on
         <div><div className="eyebrow"><span className="eyebrow-line" /> PERSONAL AI WORKSPACE</div><h1>Bom ter você <span>por aqui.</span></h1><p className="page-subtitle">Um espaço de trabalho mais inteligente. Você decide, Giselle executa.</p></div>
         <button className="subtle-icon-action" type="button" onClick={onRefresh} aria-label="Atualizar estado"><RefreshCw size={16} /><span>Atualizar</span></button>
       </div>
+      {health === 'unconfigured' && <div className="inline-warning server-setup-notice"><Globe2 size={18} /><div><strong>Conecte a Giselle ao seu servidor</strong><span>Informe a origem HTTPS do backend (por exemplo o seu Space). Nenhuma mensagem sai deste aparelho até isso acontecer.</span></div><button className="button button-secondary button-sm" onClick={() => onNavigate('settings')} type="button">Configurar <ArrowRight size={14} /></button></div>}
       <div className="home-grid">
         <section className="chat-card glass-card">
-          <div className="card-head chat-card-head"><div className="agent-avatar"><BrandMark small /></div><div><strong>Converse com Giselle</strong><span><span className="status-dot is-live" /> IA keyless · sem API paga</span></div><div className="model-chip"><span className="model-spark">✳</span> QWEN-CODER <ChevronDown size={13} /></div></div>
+          <div className="card-head chat-card-head"><div className="agent-avatar"><BrandMark small /></div><div><strong>Converse com Giselle</strong><span><span className={`status-dot ${health === 'online' ? 'is-live' : ''}`} /> IA keyless · sem API paga</span></div><div className="model-chip"><span className="model-spark">✳</span> QWEN-CODER <ChevronDown size={13} /></div></div>
           <div className="chat-scroll" ref={chatScrollRef} aria-live="polite">
             {messages.map((message) => <ChatMessage key={message.id} message={message} />)}
             {busy && <div className="chat-message assistant-message"><div className="message-avatar"><BrandMark small /></div><div className="message-body"><span className="message-name">GISELLE <i>AGENT</i></span><div className="thinking-indicator"><span /><span /><span /> <em>Organizando uma resposta…</em></div></div></div>}
