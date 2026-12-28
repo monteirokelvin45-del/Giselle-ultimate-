@@ -8,6 +8,7 @@ that another provider can be added without coupling it to the API handlers.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import hmac
@@ -27,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from browser_api import agent_router, browser_exception_handler, require_browser_token, router as browser_router
 from browser_engine import AgentBrowserWorker, BrowserEngineError, BrowserSettings, PlaywrightBrowserManager
+from security_redaction import redact_completion, redact_sensitive_text
 
 
 logging.basicConfig(
@@ -73,6 +75,10 @@ class Settings:
 
 def _csv_env(name: str, default: str) -> tuple[str, ...]:
     return tuple(part.strip() for part in os.getenv(name, default).split(",") if part.strip())
+
+
+def _cors_origins_from_env() -> tuple[str, ...]:
+    return _csv_env("CORS_ALLOW_ORIGINS", "https://localhost")
 
 
 def _bounded_int(name: str, default: int, minimum: int, maximum: int) -> int:
@@ -286,6 +292,16 @@ class PollinationsGateway:
         await self._client.aclose()
 
     async def create_completion(self, payload: dict[str, Any]) -> dict[str, Any]:
+        # Scrub user, system, tool-planner and history text at the final outbound
+        # boundary; this protects every caller that uses the shared provider.
+        payload = copy.deepcopy(payload)
+        input_findings: dict[str, int] = {}
+        for message in payload.get("messages", []):
+            if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+                continue
+            message["content"], findings = redact_sensitive_text(message["content"])
+            for category, count in findings.items():
+                input_findings[category] = input_findings.get(category, 0) + count
         last_error: ProviderError | None = None
         for attempt in range(self._settings.max_retries + 1):
             try:
@@ -311,9 +327,20 @@ class PollinationsGateway:
                     text = response.text.strip()
                     if not text:
                         raise ProviderError("AI provider returned an empty response")
-                    return _plain_text_as_completion(text, payload["model"])
-                if not isinstance(data, dict) or not isinstance(data.get("choices"), list):
-                    raise ProviderError("AI provider returned an invalid completion response")
+                    data = _plain_text_as_completion(text, payload["model"])
+                else:
+                    if not isinstance(data, dict) or not isinstance(data.get("choices"), list):
+                        raise ProviderError("AI provider returned an invalid completion response")
+                data = redact_completion(data)
+                output_safety = data.get("giselle_safety", {})
+                output_findings = output_safety.get("categories", {}) if isinstance(output_safety, dict) else {}
+                all_findings = dict(input_findings)
+                for category, count in output_findings.items():
+                    all_findings[category] = all_findings.get(category, 0) + count
+                total_redactions = sum(all_findings.values())
+                data["giselle_safety"] = {"redactions": total_redactions, "categories": all_findings}
+                if total_redactions:
+                    logger.warning("Sensitive content redacted at AI gateway boundary (count=%d, categories=%s)", total_redactions, ",".join(sorted(all_findings)))
                 return data
             except (httpx.TimeoutException, httpx.NetworkError) as exc:
                 logger.warning("Pollinations transport attempt %d failed: %s", attempt + 1, type(exc).__name__)
@@ -733,8 +760,10 @@ app.include_router(browser_router)
 app.include_router(agent_router)
 app.add_exception_handler(BrowserEngineError, browser_exception_handler)
 
-# CORS is opt-in: the browser cockpit is expected to use the same-origin Nginx proxy.
-_cors_origins = _csv_env("CORS_ALLOW_ORIGINS", "")
+# The browser cockpit uses the same-origin proxy; Capacitor's local WebView origin
+# is permitted by default. Set CORS_ALLOW_ORIGINS to an explicit comma-separated list
+# for published clients; an explicitly empty value disables cross-origin access.
+_cors_origins = _cors_origins_from_env()
 if _cors_origins:
     app.add_middleware(
         CORSMiddleware,

@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const backend = env.VITE_GISELLE_API_PROXY || 'http://127.0.0.1:7860';
+  const backend = env.VITE_GISELLE_API_PROXY || 'http://127.0.0.1:8000';
 
   return {
     // Capacitor serves from the WebView origin root; web production uses Nginx's cockpit prefix.

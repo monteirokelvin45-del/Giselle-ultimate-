@@ -37,7 +37,7 @@ npm ci
 npm run dev
 ```
 
-O Vite expõe `0.0.0.0:5173` e usa caminhos relativos para API e noVNC; `VITE_GISELLE_API_PROXY` configura o proxy server-side (padrão `http://127.0.0.1:7860`). O browser do usuário não chama `localhost` para acessar serviços. Produção compila com `npm run build` e Nginx serve os arquivos estáticos com fallback SPA.
+O Vite expõe `0.0.0.0:5173` e usa caminhos relativos para API e noVNC; `VITE_GISELLE_API_PROXY` configura o proxy server-side (padrão `http://127.0.0.1:8000`, porta do FastAPI local). Se estiver a executar o proxy Nginx do contêiner em desenvolvimento, configure `VITE_GISELLE_API_PROXY=http://127.0.0.1:7860`. O browser do usuário não chama `localhost` para acessar serviços. Produção compila com `npm run build` e Nginx serve os arquivos estáticos com fallback SPA.
 
 ## APK Android debug (Capacitor)
 
@@ -50,7 +50,13 @@ npm run android:debug --prefix frontend
 
 O APK debug assinado com a chave de desenvolvimento fica em `frontend/android/app/build/outputs/apk/debug/app-debug.apk`. Instalação via ADB: `adb install -r frontend/android/app/build/outputs/apk/debug/app-debug.apk`.
 
-Na primeira abertura, vá a **Configurações → Servidor da Giselle** e informe a origem HTTPS do backend publicado, por exemplo `https://seu-space.hf.space`. Depois configure o `BROWSER_API_TOKEN` nesta app. O URL do servidor fica no armazenamento local do aparelho; HTTP é recusado, exceto `http://10.0.2.2` para o Android Emulator. Para permitir as chamadas cross-origin da app, inclua `https://localhost` em `CORS_ALLOW_ORIGINS` no backend/Space. A app nativa usa bundle local; a API/IA e o noVNC continuam sendo serviços do backend remoto.
+Na primeira abertura, vá a **Configurações → Servidor da Giselle** e informe a origem HTTPS do backend publicado, por exemplo `https://seu-space.hf.space`. Depois configure o `BROWSER_API_TOKEN` nesta app. O URL do servidor fica no armazenamento local do aparelho; HTTP é recusado, exceto `http://10.0.2.2` para o Android Emulator. O backend permite `https://localhost` em CORS por padrão para o Capacitor; se definir `CORS_ALLOW_ORIGINS`, mantenha essa origem na lista. A app nativa usa bundle local; a API/IA e o noVNC continuam sendo serviços do backend remoto.
+
+O botão de microfone usa o reconhecedor Android após a permissão do microfone; não há escuta contínua nem palavra de ativação. As respostas podem ser lidas pelo mecanismo TTS local. A opção **Fila** envia tarefas ao worker remoto autenticado: o servidor continua processando enquanto estiver ativo, mas a fila e os IDs vivem em memória e não sobrevivem a reinício do backend; a app precisa continuar/reabrir com o mesmo token para consultar o resultado. Isso não é um serviço Android em background garantido.
+
+Em **Configurações → Preparar uma ação noutro app**, e-mail, Agenda, WhatsApp, SMS e chamada abrem um compositor/discador pré-preenchido somente após confirmação explícita. A Giselle não envia mensagens, não salva eventos nem inicia chamadas diretamente; confira o app e conclua lá. Disponibilidade depende dos apps e handlers instalados no dispositivo.
+
+A aba **Rotina** permite guardar até 50 lembranças locais, gerir lembretes por notificação Android (com permissão), abrir atalhos de Relógio/som/brilho/apps e pesquisar clima/notícias/web em serviços externos. As memórias usam o `localStorage` da WebView, não são criptografadas e não são anexadas automaticamente aos pedidos da IA; não guarde segredos. Horários de notificação podem sofrer atrasos de bateria/OEM. **Configurações → Aparência e foco** oferece orb WebGL2 com fallback, avatar humanoide, sete cores e um modo Foco visual. Não há Voice ID, wake word, modelo offline ou captura de câmera nesta versão; veja [`docs/openultron-capability-status.md`](docs/openultron-capability-status.md) para limites e salvaguardas.
 
 O build Android usa `npm run build:android` (Vite com raiz local) e `npx cap sync android`. O `npm run build` normal continua produzindo a PWA com prefixo `/cockpit/` para Nginx.
 
@@ -179,7 +185,9 @@ O builder recusa diretórios de saída não vazios sem `--force`; com `--force` 
 
 ## Configuração
 
-A IA não requer chave paga: usa `https://text.pollinations.ai/openai`, com `qwen-coder` e `llama` permitidos por padrão. Variáveis opcionais: `POLLINATIONS_BASE_URL`, `POLLINATIONS_ALLOWED_MODELS` (separados por vírgulas), `POLLINATIONS_TIMEOUT_SECONDS`, `POLLINATIONS_MAX_RETRIES`, `POLLINATIONS_MAX_CONCURRENCY`, `CORS_ALLOW_ORIGINS`, `HARDWARE_NODE_TOKEN` (ativa a ponte Termux; mínimo 32 caracteres).
+A decisão de arquitetura para AI SDK, Chat SDK e `vercel-labs/open-agents` está documentada em [`docs/ai-sdk-integration-assessment.md`](docs/ai-sdk-integration-assessment.md): o FastAPI continua sendo o único gateway para preservar os limites de segurança; o Chat SDK é para bots de plataforma e não para esta UI.
+
+A IA não requer chave paga: usa `https://text.pollinations.ai/openai`, com `qwen-coder` e `llama` permitidos por padrão. No limite de saída para o modelo e antes de devolver a resposta, o gateway tenta ocultar formatos reconhecidos de chaves/tokens, senhas em atribuições, códigos OTP contextualizados e números de cartão válidos pelo checksum Luhn. O app informa quando houve ocultação. É uma proteção heurística, não uma garantia de detecção de todo segredo; não envie dados que não deseja compartilhar com o provedor. Variáveis opcionais: `POLLINATIONS_BASE_URL`, `POLLINATIONS_ALLOWED_MODELS` (separados por vírgulas), `POLLINATIONS_TIMEOUT_SECONDS`, `POLLINATIONS_MAX_RETRIES`, `POLLINATIONS_MAX_CONCURRENCY`, `CORS_ALLOW_ORIGINS`, `HARDWARE_NODE_TOKEN` (ativa a ponte Termux; mínimo 32 caracteres).
 
 Configuração do browser: `BROWSER_API_TOKEN`, `BROWSER_HEADLESS` (padrão `false`), `BROWSER_MAX_SESSIONS` (2), `BROWSER_SESSION_IDLE_SECONDS` (1800), `BROWSER_NAVIGATION_TIMEOUT_MS` (25000), `BROWSER_ACTION_TIMEOUT_MS` (8000), `BROWSER_MAX_AX_NODES` (1200), `BROWSER_MAX_MARKS` (150) e, opcionalmente, `PLAYWRIGHT_CHROMIUM_EXECUTABLE`. `DISPLAY` usa `:99` no contêiner.
 

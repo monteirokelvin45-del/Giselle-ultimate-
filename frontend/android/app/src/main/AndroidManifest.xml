@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.google.android.calendar" />
+        <package android:name="com.google.android.gm" />
+        <package android:name="com.android.deskclock" />
+        <package android:name="com.huawei.deskclock" />
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"

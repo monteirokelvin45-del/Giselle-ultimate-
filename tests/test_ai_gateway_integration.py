@@ -31,6 +31,7 @@ VALID_MINI_APP = {
 
 class _OpenAIStubHandler(BaseHTTPRequestHandler):
     prompt_counts: dict[str, int] = {}
+    last_payload: dict[str, object] = {}
     lock = threading.Lock()
 
     def log_message(self, _format: str, *args: object) -> None:
@@ -41,6 +42,7 @@ class _OpenAIStubHandler(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(size))
         prompt = payload["messages"][-1]["content"]
         with self.lock:
+            type(self).last_payload = payload
             count = self.prompt_counts.get(prompt, 0) + 1
             self.prompt_counts[prompt] = count
 
@@ -101,6 +103,19 @@ class ChatAndMiniAppIntegrationTests(unittest.TestCase):
                     })
                     self.assertEqual(chat.status_code, 200, chat.text)
                     self.assertEqual(chat.json()["choices"][0]["message"]["content"], "Resposta de teste do gateway local.")
+
+                    api_secret = "sk-live-" + "a" * 28
+                    sensitive_prompt = f"Minha chave é {api_secret}, meu código de verificação 483921 e cartão 4111 1111 1111 1111"
+                    protected = client.post("/api/v1/chat/completions", json={
+                        "model": "qwen-coder",
+                        "messages": [{"role": "user", "content": sensitive_prompt}],
+                    })
+                    self.assertEqual(protected.status_code, 200, protected.text)
+                    self.assertEqual(protected.json()["giselle_safety"]["redactions"], 3)
+                    outbound = json.dumps(_OpenAIStubHandler.last_payload, ensure_ascii=False)
+                    for sensitive_value in (api_secret, "483921", "4111 1111 1111 1111"):
+                        self.assertNotIn(sensitive_value, outbound)
+                    self.assertIn("[REDACTED:SECRET]", outbound)
 
                     retry = client.post("/api/v1/chat/completions", json={
                         "model": "qwen-coder",
