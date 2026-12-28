@@ -4,7 +4,14 @@ import { AppLauncher } from '@capacitor/app-launcher';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { TextToSpeech } from '@capacitor-community/text-to-speech';
-import { API_BASE_STORAGE_KEY, normalizeApiBase, resolveApiUrl } from './api-base.js';
+import {
+  API_BASE_STORAGE_KEY,
+  DEFAULT_CHAT_MODEL,
+  DEFAULT_CHAT_PATH,
+  isConfiguredApiBase,
+  normalizeApiBase,
+  resolveApiUrl,
+} from './api-base.js';
 import { requestJson } from './api-client.js';
 import { buildExternalAppUrl } from './external-app-links.js';
 import { classifyProviderFailure, providerStatusHint, providerStatusLabel } from './provider-status.js';
@@ -178,11 +185,18 @@ export default function App() {
   }, [callApi, token]);
 
   const refreshBrowserStatus = useCallback(async () => {
-    try {
-      const healthResponse = await fetch(backendUrl('/healthz'));
-      setHealth(healthResponse.ok ? 'online' : 'offline');
-    } catch {
-      setHealth('offline');
+    // Quando não há backend customizado, o app bate direto no provedor
+    // público do Pollinations. Não há gateway intermediário para healthcheck:
+    // consideramos o servidor ativo por padrão.
+    if (!isConfiguredApiBase()) {
+      setHealth('online');
+    } else {
+      try {
+        const healthResponse = await fetch(backendUrl('/healthz'));
+        setHealth(healthResponse.ok ? 'online' : 'offline');
+      } catch {
+        setHealth('offline');
+      }
     }
     if (!token) {
       setBrowserStatus(null);
@@ -404,8 +418,9 @@ export default function App() {
       return;
     }
     try {
+      const useDirectProvider = !isConfiguredApiBase();
       const chatPayload = {
-        model: 'qwen-coder',
+        model: useDirectProvider ? DEFAULT_CHAT_MODEL : 'qwen-coder',
         messages: [
           { role: 'system', content: 'Você é Giselle, uma assistente concisa, útil e cuidadosa. Responda em português claro. Nunca afirme que realizou ações na web que não foram executadas. Solicite aprovação humana antes de compras, pagamentos ou reservas.' },
           ...prior,
@@ -430,7 +445,8 @@ export default function App() {
         }
         if (result.data?.status && result.data.status !== 'completed') throw new Error('A tarefa continua na fila remota. Volte a enviar a solicitação quando o servidor estiver disponível.');
       } else {
-        result = await apiRequest('/api/v1/chat/completions', { method: 'POST', body: JSON.stringify(chatPayload) });
+        const chatPath = useDirectProvider ? DEFAULT_CHAT_PATH : '/api/v1/chat/completions';
+        result = await apiRequest(chatPath, { method: 'POST', body: JSON.stringify(chatPayload) });
       }
       const answer = result.data?.choices?.[0]?.message?.content || 'Não recebi texto do provedor. Tente novamente.';
       setProviderStatus('online');
