@@ -61,6 +61,9 @@ jobs:
           npm test --prefix frontend
           npm run build --prefix frontend
 
+      - name: Run AI providers connectivity test
+        run: npm run test:ai --prefix frontend
+
       - name: Install Python dependencies
         run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt pytest
 
