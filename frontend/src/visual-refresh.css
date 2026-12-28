@@ -403,7 +403,7 @@ h1 span { color: #72836e; font-weight: 450; }
   .browser-status-card { grid-row: auto; padding: 13px; }
   .browser-visual { height: 130px; }
   .home-footer-note { display: none; }
-  .mobile-nav { height: calc(76px + env(safe-area-inset-bottom)); grid-template-columns: repeat(4,1fr); padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid #e5e3dc; background: rgba(251,250,246,.97); backdrop-filter: blur(14px); }
+  .mobile-nav { height: calc(76px + env(safe-area-inset-bottom)); grid-template-columns: repeat(4,1fr); padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid #e5e3dc; background: rgba(251,250,246,.99); }
   .mobile-nav button { min-height: 54px; color: #73796f; touch-action: manipulation; }
   .mobile-nav button small { font-size: 11px; }
   .mobile-nav-active { color: #536b53 !important; }

@@ -386,6 +386,20 @@ export default function App() {
    * Chama o provedor direto (Pollinations) para um modelo específico.
    * Tenta o endpoint OpenAI compatível e, se falhar, o endpoint simples.
    */
+  /** Rejeita respostas que contenham HTML (ex: Cloudflare challenge, páginas de erro). */
+  const looksLikeHtml = (text) => {
+    const t = (text || '').trim();
+    return t.startsWith('<') || t.startsWith('<!DOCTYPE') || /<\/?html\b/i.test(t) || /cf-browser-verification/i.test(t);
+  };
+
+  /** Valida que o texto retornado pela IA é legível (não HTML, não vazio). */
+  const validateAiResponse = (text) => {
+    if (!text || typeof text !== 'string') throw new Error('O provedor não retornou texto.');
+    if (looksLikeHtml(text)) throw new Error('O provedor retornou uma página de bloqueio/HTML em vez de texto.');
+    if (text.trim().length === 0) throw new Error('O provedor retornou uma resposta vazia.');
+    return text;
+  };
+
   const callModelDirect = async (model, chatPayload) => {
     const baseUrl = DEFAULT_API_BASE_URL.endsWith('/') ? DEFAULT_API_BASE_URL.slice(0, -1) : DEFAULT_API_BASE_URL;
 
@@ -397,6 +411,10 @@ export default function App() {
         apiRequest(DEFAULT_CHAT_PATH, { method: 'POST', body: JSON.stringify(payload) }),
         10000
       );
+      // Validar resposta do endpoint OpenAI
+      if (result.data && result.data.choices && result.data.choices[0]?.message?.content) {
+        validateAiResponse(result.data.choices[0].message.content);
+      }
       return result;
     } catch (openAIError) {
       // Tentativa 2: endpoint simples do Pollinations
@@ -413,6 +431,7 @@ export default function App() {
           data: JSON.stringify(simplePayload),
         });
         const text = typeof capResponse.data === 'string' ? capResponse.data : JSON.stringify(capResponse.data);
+        validateAiResponse(text);
         return { data: text, status: capResponse.status };
       } catch {
         throw openAIError;
@@ -446,13 +465,56 @@ export default function App() {
     throw errors[0]?.error || new Error('Todos os modelos de IA falharam.');
   };
 
+  const MAX_INPUT_CHARS = 4000;
+  const MAX_CONTEXT_CHARS = 8000;
+
+  /** Trunca o histórico de conversa respeitando um orçamento de caracteres,
+   * preservando sempre a mensagem de sistema (primeira) e a última mensagem do usuário. */
+  const truncateContext = (messages) => {
+    const nonPending = messages.filter((m) => !m.pending && !m.localOnly);
+    if (nonPending.length <= 2) return nonPending.map(({ role, content: text }) => ({ role, content: text }));
+
+    // Sempre inclui a última mensagem do usuário e o sistema (se houver)
+    const lastUserIdx = nonPending.findLastIndex((m) => m.role === 'user');
+    const keep = new Set([lastUserIdx]);
+    let budget = MAX_CONTEXT_CHARS;
+    const last = nonPending[lastUserIdx];
+    budget -= (last.content || '').length;
+
+    // Volta no histórico até esgotar o orçamento
+    for (let i = lastUserIdx - 1; i >= 0 && budget > 0; i--) {
+      const m = nonPending[i];
+      const len = (m.content || '').length;
+      if (len <= budget) {
+        keep.add(i);
+        budget -= len;
+      } else {
+        break;
+      }
+    }
+
+    return [...keep]
+      .sort((a, b) => a - b)
+      .map((i) => ({ role: nonPending[i].role, content: nonPending[i].content }));
+  };
+
   const sendMessage = async (event) => {
     event?.preventDefault();
     const content = chatInput.trim();
-    if (!content || chatBusy) return;
+    if (!content) return;
+    if (content.length > MAX_INPUT_CHARS) {
+      notify(`Mensagem muito longa (máx. ${MAX_INPUT_CHARS} caracteres). Encurte e tente novamente.`, 'error');
+      return;
+    }
+    if (chatBusy) {
+      notify('Aguarde a Giselle terminar de responder antes de enviar outra mensagem.', 'info');
+      return;
+    }
+    // Preserve o texto do usuário no campo de input para possível reenvio após falha
+    const pendingUserText = content;
     const userMessage = { id: crypto.randomUUID(), role: 'user', content };
     const assistantId = crypto.randomUUID();
-    const prior = messages.filter((message) => !message.pending && !message.localOnly).slice(-12).map(({ role, content: text }) => ({ role, content: text }));
+    const prior = truncateContext(messages);
     setIsNewConversation(false);
     setMessages((current) => [...current, userMessage, {
       id: assistantId, role: 'assistant', content: '', pending: true,
@@ -536,6 +598,8 @@ export default function App() {
       setMessages((current) => current.map((message) => message.id === assistantId ? { ...message, content: answer, pending: false, activity: [{ label: 'Pedido recebido pelo cockpit', status: 'done' }, ...(taskUsed ? [{ label: 'Processada pela fila remota', status: 'done' }] : [{ label: 'Gateway Pollinations respondeu', status: 'done' }]), { label: 'Resposta adicionada à conversa', status: 'done' }] } : message));
     } catch (error) {
       setProviderStatus(classifyProviderFailure(error));
+      // Preserve o texto do usuário no campo de input para reenvio rápido
+      setChatInput(pendingUserText);
       setMessages((current) => current.map((message) => message.id === assistantId ? { ...message, content: `Não consegui falar com a IA agora. ${error.message}`, pending: false, failed: true, activity: [{ label: 'Pedido recebido pelo cockpit', status: 'done' }, { label: 'Não foi possível obter resposta do gateway', status: 'failed' }] } : message));
     } finally {
       setChatBusy(false);
@@ -822,14 +886,24 @@ function NeuralOrb({ size, color, reduceMotion = false }) {
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
     const reduce = reduceMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     let frame = 0;
+    let paused = false;
     const draw = (time) => {
+      if (paused) { frame = window.requestAnimationFrame(draw); return; }
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       gl.uniform1f(gl.getUniformLocation(program, 'uTime'), reduce ? 0 : time * 0.001);
       gl.drawArrays(gl.POINTS, 0, 320);
       if (!reduce) frame = window.requestAnimationFrame(draw);
     };
     frame = window.requestAnimationFrame(draw);
-    return () => { window.cancelAnimationFrame(frame); gl.deleteProgram(program); gl.deleteShader(vertex); gl.deleteShader(fragment); };
+    const onVisibilityChange = () => { paused = document.visibilityState !== 'visible'; };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.cancelAnimationFrame(frame);
+      gl.deleteProgram(program);
+      gl.deleteShader(vertex);
+      gl.deleteShader(fragment);
+    };
   }, [size, color, reduceMotion]);
   return <span className={`neural-orb ${available ? '' : 'orb-fallback'}`} style={{ width: size, height: size, '--orb-color': color }} aria-label="Núcleo neural da Giselle" role="img">{available ? <canvas ref={canvasRef} aria-hidden="true" /> : <i aria-hidden="true" />}</span>;
 }
