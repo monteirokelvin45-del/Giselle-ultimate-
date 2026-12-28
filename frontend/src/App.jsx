@@ -148,9 +148,8 @@ export default function App() {
   const [spacePrompt, setSpacePrompt] = useState('');
   const [spaceBusy, setSpaceBusy] = useState(false);
   const voiceRecognitionRef = useRef(null);
-  const [messages, setMessages] = useState([
-    { id: 'welcome', role: 'assistant', content: 'Olá! Sou a Giselle. Posso ajudar a pesquisar, comparar e organizar tarefas — sempre com você no controle das decisões importantes.' },
-  ]);
+  const [isNewConversation, setIsNewConversation] = useState(true);
+  const [messages, setMessages] = useState([]);
   const [approvals, setApprovals] = useState([]);
   const [approvalBusy, setApprovalBusy] = useState('');
   const [toast, setToast] = useState(null);
@@ -358,6 +357,7 @@ export default function App() {
     const userMessage = { id: crypto.randomUUID(), role: 'user', content };
     const assistantId = crypto.randomUUID();
     const prior = messages.filter((message) => !message.pending && !message.localOnly).slice(-12).map(({ role, content: text }) => ({ role, content: text }));
+    setIsNewConversation(false);
     setMessages((current) => [...current, userMessage, {
       id: assistantId, role: 'assistant', content: '', pending: true,
       activity: [
@@ -618,6 +618,7 @@ export default function App() {
           {activeTab === 'home' && (
             <HomeView
               messages={messages} input={chatInput} setInput={setChatInput} onSubmit={sendMessage}
+              isNewConversation={isNewConversation} setIsNewConversation={setIsNewConversation}
               busy={chatBusy} chatScrollRef={chatScrollRef} onNavigate={navTo} approvals={approvals} token={token}
               onApprovalDecision={decideApproval} approvalBusy={approvalBusy} onViewApproval={viewApprovalScreen}
               health={health} providerStatus={providerStatus} browserStatus={browserStatus} onRefresh={refreshBrowserStatus}
@@ -741,63 +742,89 @@ function AgentAvatar({ mode, color, size = 32, reduceMotion = false }) {
   return <NeuralOrb size={size} color={color} reduceMotion={reduceMotion} />;
 }
 
-function HomeView({ messages, input, setInput, onSubmit, busy, chatScrollRef, onNavigate, approvals, token, onApprovalDecision, approvalBusy, onViewApproval, health, providerStatus, browserStatus, onRefresh, onVoice, voiceListening, backgroundMode, setBackgroundMode, onSpeak, canUseBackground, onOpenSettings, avatarMode, accentColor, focusMode }) {
+function HomeView({ messages, input, setInput, onSubmit, isNewConversation, setIsNewConversation, busy, chatScrollRef, onNavigate, approvals, token, onApprovalDecision, approvalBusy, onViewApproval, health, providerStatus, browserStatus, onRefresh, onVoice, voiceListening, backgroundMode, setBackgroundMode, onSpeak, canUseBackground, onOpenSettings, avatarMode, accentColor, focusMode }) {
   const suggestions = [
     { icon: Search, label: 'Comparar opções', prompt: 'Ajude-me a comparar opções para ' },
     { icon: Plane, label: 'Planear uma viagem', prompt: 'Ajude-me a pesquisar voos de Maputo para ' },
     { icon: Globe2, label: 'Pesquisar na web', prompt: 'Pesquise e resuma informações sobre ' },
   ];
+
+  const welcomeChips = [
+    { label: 'Pesquisar voos', prompt: 'Ajude-me a pesquisar voos de Maputo para ', icon: Plane },
+    { label: 'Comparar opções', prompt: 'Ajude-me a comparar opções para ', icon: Search },
+    { label: 'Resumir web', prompt: 'Pesquise e resuma informações sobre ', icon: Globe2 },
+  ];
+
+  const isEmpty = messages.length === 0;
+
   return (
     <div className="view home-view">
       {focusMode && <div className="focus-mode-banner"><Focus size={14} /> Modo Foco ativo · sugestões e efeitos decorativos reduzidos</div>}
-      <section className="home-hero" aria-labelledby="home-title">
-        <div className="home-hero-copy">
-          <div className="home-hero-overline"><span className={`status-dot ${health === 'online' ? 'is-live' : ''}`} />{health === 'online' ? 'SERVIDOR ATIVO' : 'ASSISTENTE PESSOAL'}</div>
-          <div className="eyebrow"><span className="eyebrow-line" /> GISSELLE / ESPAÇO DE TRABALHO</div>
-          <h1 id="home-title">Clareza para o <span>próximo passo.</span></h1>
-          <p className="page-subtitle">Pesquise, organize ideias e prepare tarefas. Você revê e confirma qualquer ação fora da Giselle.</p>
-          <div className="home-hero-actions">
-            <button className="hero-primary-action" type="button" onClick={() => document.getElementById('chat-composer-input')?.focus()}><Sparkles size={16} /> Começar uma conversa <ArrowRight size={15} /></button>
-            <button className="hero-secondary-action" type="button" onClick={() => onNavigate('routine')}><Clock3 size={16} /> Ver rotina</button>
-            <button className="hero-refresh-action" type="button" onClick={onRefresh} aria-label="Atualizar estado" title="Atualizar estado"><RefreshCw size={16} /></button>
-          </div>
-        </div>
-        <div className="home-hero-art" aria-hidden="true">
-          <span className="hero-orbit hero-orbit-one" aria-hidden="true" />
-          <span className="hero-orbit hero-orbit-two" aria-hidden="true" />
-          <span className="hero-art-glow" aria-hidden="true" />
-          <div className="hero-avatar-stage"><AgentAvatar mode={avatarMode} color={accentColor} size={124} reduceMotion={focusMode} /></div>
-          <span className="hero-art-label"><span className="hero-art-led" />GISSELLE <i>ASSISTENTE</i></span>
-          <span className="hero-art-caption">PESQUISAR · ORGANIZAR · PREPARAR</span>
-        </div>
-      </section>
-      <div className="home-grid">
-        <section className="chat-card glass-card">
-          <div className="card-head chat-card-head"><div className="agent-avatar"><AgentAvatar mode={avatarMode} color={accentColor} size={34} reduceMotion={focusMode} /></div><div><strong>Converse com a Giselle</strong><span><span className={`status-dot ${providerStatus === 'online' ? 'is-live' : ''}`} /> {health !== 'online' ? 'API indisponível' : providerStatus === 'unknown' ? 'IA ainda não testada' : providerStatusLabel(providerStatus)}</span></div><div className="model-chip"><span className="model-spark">✳</span> ASSISTENTE</div></div>
-          <div className="chat-scroll" ref={chatScrollRef} aria-live="polite">
-            {messages.map((message) => <ChatMessage key={message.id} message={message} onSpeak={onSpeak} avatarMode={avatarMode} accentColor={accentColor} reduceMotion={focusMode} />)}
-            {busy && <div className="chat-message assistant-message"><div className="message-avatar"><BrandMark small /></div><div className="message-body"><span className="message-name">GISSELLE <i>ASSISTENTE</i></span><div className="thinking-indicator"><span /><span /><span /> <em>Organizando uma resposta…</em></div></div></div>}
-          </div>
-          {messages.length < 3 && <div className="suggestion-row">{suggestions.map(({ icon: Icon, label, prompt }) => <button key={label} onClick={() => setInput(prompt)} type="button"><Icon size={14} />{label}<ArrowUpRight size={13} /></button>)}</div>}
-          <form className="chat-composer" onSubmit={onSubmit}>
-            <textarea id="chat-composer-input" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSubmit(event); } }} placeholder="Escreva uma pergunta ou peça ajuda…" rows={1} aria-label="Mensagem para Giselle" />
-            <div className="composer-bottom"><span><Command size={13} /> Enter para enviar <i>·</i> Shift + Enter para nova linha</span><div className="composer-actions"><button type="button" className={`voice-button ${voiceListening ? 'voice-button-active' : ''}`} onClick={onVoice} aria-label={voiceListening ? 'Parar ditado' : 'Iniciar ditado por voz'} title={voiceListening ? 'Parar ditado' : 'Falar em português'}>{voiceListening ? <MicOff size={16} /> : <Mic size={16} />}</button><button type="button" className={`background-task-button ${backgroundMode ? 'selected' : ''}`} onClick={() => { if (!canUseBackground) { onOpenSettings(); return; } setBackgroundMode(!backgroundMode); }} title={canUseBackground ? 'Processar esta próxima mensagem na fila remota' : 'Configure o token para usar tarefas em segundo plano'} aria-pressed={backgroundMode}><Clock3 size={14} /><span>Fila</span></button><button type="submit" className="send-button" disabled={!input.trim() || busy} aria-label="Enviar mensagem"><Send size={17} /></button></div></div>
-          </form>
-          <div className="chat-disclaimer"><ShieldCheck size={13} /> Ações sensíveis exigem aprovação. Voz usa o serviço Android ou navegador; tarefas na fila dependem do servidor e da conexão.</div>
-        </section>
 
-        <aside className="home-side-column">
-          <div className="browser-status-card glass-card">
-            <div className="section-kicker"><span>AMBIENTE DE NAVEGAÇÃO</span><span className={`mini-indicator ${browserStatus?.started ? 'mini-indicator-live' : ''}`} /></div>
-            <div className={`browser-visual ${browserStatus?.started ? 'browser-visual-live' : ''}`}>{browserStatus?.started ? <><iframe title="Visor noVNC ao vivo" src={backendUrl('/vnc/')} allow="clipboard-read; clipboard-write; fullscreen" /><span className="live-takeover-label"><MousePointer2 size={12} /> TOQUE PARA ASSUMIR</span></> : <><div className="browser-visual-grid" /><div className="browser-orbit browser-orbit-a" /><div className="browser-orbit browser-orbit-b" /><div className="browser-center"><Globe2 size={28} strokeWidth={1.3} /><span>SESSÃO ISOLADA</span></div><div className="browser-coord coord-top">DISPLAY :99 · 1280×720</div><div className="browser-coord coord-bottom">CHROMIUM · ISOLADO</div></>}</div>
-            <div className="browser-card-bottom"><div><strong>{browserStatus?.active_sessions || 0}<small> / {browserStatus?.max_sessions || 2}</small></strong><span>sessões ativas</span></div><button className="circle-arrow" onClick={() => onNavigate('browser')} aria-label="Abrir navegador"><ArrowUpRight size={18} /></button></div>
+      {isNewConversation && isEmpty && (
+        <section className="home-hero welcome-state" aria-labelledby="welcome-title">
+          <div className="welcome-copy">
+            <div className="welcome-avatar"><AgentAvatar mode={avatarMode} color={accentColor} size={44} reduceMotion={focusMode} /></div>
+            <h1 id="welcome-title">Olá, sou a Giselle.</h1>
+            <p className="welcome-subtitle">Posso ajudar a pesquisar, comparar e organizar tarefas. Você mantém o controle de cada decisão importante.</p>
+            <div className="welcome-chips">
+              {welcomeChips.map(({ label, prompt, icon: Icon }) => (
+                <button key={label} type="button" className="welcome-chip" onClick={() => { setInput(prompt); setIsNewConversation(false); }}><Icon size={13} />{label}</button>
+              ))}
+            </div>
           </div>
-          <button className="approval-teaser glass-card" type="button" onClick={() => onNavigate('approvals')}>
-            <span className="approval-teaser-icon"><ShieldCheck size={18} /></span><span className="approval-teaser-copy"><strong>Centro de aprovações</strong><small>{approvals.length ? `${approvals.length} ação${approvals.length > 1 ? 'ões' : ''} aguardando` : 'Você mantém a palavra final'}</small></span><span className="approval-count">{String(approvals.length).padStart(2, '0')}</span><ArrowRight className="approval-arrow" size={15} />
-          </button>
-          <div className="system-note"><div className="system-note-icon"><Zap size={15} /></div><p><strong>Privacidade primeiro.</strong> {health !== 'online' ? 'Verifique a conexão com o servidor.' : providerStatus === 'unknown' ? 'A API está acessível; envie uma mensagem para testar a IA.' : providerStatusHint(providerStatus)} Evite partilhar senhas e códigos.</p><span className={`system-note-state ${providerStatus !== 'online' ? 'state-warn' : ''}`}>{health !== 'online' ? 'API OFFLINE' : providerStatusLabel(providerStatus)}</span></div>
-        </aside>
-      </div>
+        </section>
+      )}
+
+      {! (isNewConversation && isEmpty) && (
+        <>
+          <section className="home-hero" aria-labelledby="home-title">
+            <div className="home-hero-copy">
+              <div className="home-hero-overline"><span className={`status-dot ${health === 'online' ? 'is-live' : ''}`} />{health === 'online' ? 'SERVIDOR ATIVO' : 'ASSISTENTE PESSOAL'}</div>
+              <div className="eyebrow"><span className="eyebrow-line" /> GISSELLE / ESPAÇO DE TRABALHO</div>
+              <h1 id="home-title">Clareza para o <span>próximo passo.</span></h1>
+              <p className="page-subtitle">Pesquise, organize ideias e prepare tarefas. Você revê e confirma qualquer ação fora da Giselle.</p>
+              <div className="home-hero-actions">
+                <button className="hero-primary-action" type="button" onClick={() => document.getElementById('chat-composer-input')?.focus()}><Sparkles size={16} /> Começar uma conversa <ArrowRight size={15} /></button>
+                <button className="hero-secondary-action" type="button" onClick={() => onNavigate('routine')}><Clock3 size={16} /> Ver rotina</button>
+                <button className="hero-refresh-action" type="button" onClick={onRefresh} aria-label="Atualizar estado" title="Atualizar estado"><RefreshCw size={16} /></button>
+              </div>
+            </div>
+            <div className="home-hero-art" aria-hidden="true">
+              <span className="hero-orbit hero-orbit-one" aria-hidden="true" />
+              <span className="hero-orbit hero-orbit-two" aria-hidden="true" />
+              <span className="hero-art-glow" aria-hidden="true" />
+              <div className="hero-avatar-stage"><AgentAvatar mode={avatarMode} color={accentColor} size={124} reduceMotion={focusMode} /></div>
+              <span className="hero-art-label"><span className="hero-art-led" />GISSELLE <i>ASSISTENTE</i></span>
+              <span className="hero-art-caption">PESQUISAR · ORGANIZAR · PREPARAR</span>
+            </div>
+          </section>
+
+          <div className="home-grid">
+            <section className="chat-card glass-card">
+              <div className="card-head chat-card-head"><div className="agent-avatar"><AgentAvatar mode={avatarMode} color={accentColor} size={34} reduceMotion={focusMode} /></div><div><strong>Converse com a Giselle</strong><span><span className={`status-dot ${providerStatus === 'online' ? 'is-live' : ''}`} /> {health !== 'online' ? 'API indisponível' : providerStatus === 'unknown' ? 'IA ainda não testada' : providerStatusLabel(providerStatus)}</span></div><div className="model-chip"><span className="model-spark">✳</span> ASSISTENTE</div></div>
+              <div className="chat-scroll" ref={chatScrollRef} aria-live="polite">
+                {messages.map((message) => <ChatMessage key={message.id} message={message} onSpeak={onSpeak} avatarMode={avatarMode} accentColor={accentColor} reduceMotion={focusMode} />)}
+                {busy && <div className="chat-message assistant-message"><div className="message-avatar"><BrandMark small /></div><div className="message-body"><span className="message-name">GISSELLE <i>ASSISTENTE</i></span><div className="thinking-indicator"><span /><span /><span /> <em>Organizando uma resposta…</em></div></div></div>}
+              </div>
+              {messages.length < 3 && !isNewConversation && <div className="suggestion-row">{suggestions.map(({ icon: Icon, label, prompt }) => <button key={label} onClick={() => setInput(prompt)} type="button"><Icon size={14} />{label}<ArrowUpRight size={13} /></button>)}</div>}
+              <form className="chat-composer" onSubmit={onSubmit}>
+                <textarea id="chat-composer-input" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSubmit(event); } }} placeholder="Escreva uma pergunta ou peça ajuda…" rows={1} aria-label="Mensagem para Giselle" />
+                <div className="composer-bottom"><div className="composer-actions"><button type="button" className={`voice-button ${voiceListening ? 'voice-button-active' : ''}`} onClick={onVoice} aria-label={voiceListening ? 'Parar ditado' : 'Iniciar ditado por voz'} title={voiceListening ? 'Parar ditado' : 'Falar em português'}>{voiceListening ? <MicOff size={16} /> : <Mic size={16} />}</button><button type="button" className={`background-task-button ${backgroundMode ? 'selected' : ''}`} onClick={() => { if (!canUseBackground) { onOpenSettings(); return; } setBackgroundMode(!backgroundMode); }} title={canUseBackground ? 'Processar esta próxima mensagem na fila remota' : 'Configure o token para usar tarefas em segundo plano'} aria-pressed={backgroundMode}><Clock3 size={14} /><span>Fila</span></button><button type="submit" className="send-button" disabled={!input.trim() || busy} aria-label="Enviar mensagem"><Send size={17} /></button></div></div>
+              </form>
+              <div className="chat-disclaimer"><ShieldCheck size={13} /> Ações sensíveis exigem aprovação. Voz usa o serviço Android ou navegador; tarefas na fila dependem do servidor e da conexão.</div>
+            </section>
+
+            <aside className="home-side-column">
+              <button className="approval-teaser glass-card" type="button" onClick={() => onNavigate('approvals')}>
+                <span className="approval-teaser-icon"><ShieldCheck size={18} /></span><span className="approval-teaser-copy"><strong>Centro de aprovações</strong><small>{approvals.length ? `${approvals.length} ação${approvals.length > 1 ? 'ões' : ''} aguardando` : 'Você mantém a palavra final'}</small></span><span className="approval-count">{String(approvals.length).padStart(2, '0')}</span><ArrowRight className="approval-arrow" size={15} />
+              </button>
+              <div className="system-note"><div className="system-note-icon"><Zap size={15} /></div><p><strong>Privacidade primeiro.</strong> {health !== 'online' ? 'Verifique a conexão com o servidor.' : providerStatus === 'unknown' ? 'A API está acessível; envie uma mensagem para testar a IA.' : providerStatusHint(providerStatus)} Evite partilhar senhas e códigos.</p><span className={`system-note-state ${providerStatus !== 'online' ? 'state-warn' : ''}`}>{health !== 'online' ? 'API OFFLINE' : providerStatusLabel(providerStatus)}</span></div>
+            </aside>
+          </div>
+        </>
+      )}
+
       {approvals.length > 0 && <section className="dashboard-critical-approval"><div className="dashboard-approval-heading"><span className="section-kicker"><ShieldAlert size={13} /> APROVAÇÃO PENDENTE · {approvals.length}</span><button className="subtle-icon-action" type="button" onClick={() => onNavigate('approvals')}>Ver fila <ArrowRight size={14} /></button></div><ApprovalCard approval={approvals[0]} busy={approvalBusy === approvals[0].id} onDecision={onApprovalDecision} token={token} onView={onViewApproval} /></section>}
       <div className="home-footer-note"><span>GISSELLE / ASSISTENTE PESSOAL</span><span>SUAS DECISÕES <span className="footer-dot" /> SEM ENVIO AUTOMÁTICO</span></div>
     </div>
