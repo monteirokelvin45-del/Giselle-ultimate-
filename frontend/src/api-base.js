@@ -5,7 +5,7 @@ const ANDROID_EMULATOR_HOST = '10.0.2.2';
 // Endpoint público e funcional do Pollinations (formato OpenAI compatível).
 // Usado como fallback direto quando nenhuma URL de backend customizada é informada.
 // Pode ser sobrescrita em build time via VITE_API_BASE_URL.
-const DEFAULT_API_BASE_URL = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || 'https://text.pollinations.ai';
+export const DEFAULT_API_BASE_URL = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || 'https://text.pollinations.ai';
 
 // Caminho de chat compatível com a API OpenAI do Pollinations.
 export const DEFAULT_CHAT_PATH = '/openai/v1/chat/completions';

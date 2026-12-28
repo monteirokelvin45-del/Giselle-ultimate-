@@ -6,6 +6,7 @@ import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { TextToSpeech } from '@capacitor-community/text-to-speech';
 import {
   API_BASE_STORAGE_KEY,
+  DEFAULT_API_BASE_URL,
   DEFAULT_CHAT_MODEL,
   DEFAULT_CHAT_PATH,
   isConfiguredApiBase,
@@ -364,6 +365,43 @@ export default function App() {
     }
   };
 
+  /**
+   * Chama o provedor direto (Pollinations) com fallback:
+   * 1. Tenta o endpoint OpenAI compatível (/openai/v1/chat/completions)
+   * 2. Se falhar, tenta o endpoint simples POST / com formato {messages, model, seed}
+   */
+  const callDirectProvider = async (chatPayload) => {
+    const baseUrl = DEFAULT_API_BASE_URL.endsWith('/') ? DEFAULT_API_BASE_URL.slice(0, -1) : DEFAULT_API_BASE_URL;
+
+    // Tentativa 1: endpoint OpenAI compatível
+    try {
+      const result = await apiRequest(DEFAULT_CHAT_PATH, {
+        method: 'POST',
+        body: JSON.stringify(chatPayload),
+      });
+      return result;
+    } catch (openAIError) {
+      // Tentativa 2: endpoint simples do Pollinations
+      try {
+        const simplePayload = {
+          messages: chatPayload.messages,
+          model: chatPayload.model || DEFAULT_CHAT_MODEL,
+          seed: 42,
+        };
+        const { CapacitorHttp } = await import('@capacitor/core');
+        const capResponse = await CapacitorHttp.post({
+          url: `${baseUrl}/`,
+          headers: { 'Content-Type': 'application/json' },
+          data: JSON.stringify(simplePayload),
+        });
+        const text = typeof capResponse.data === 'string' ? capResponse.data : JSON.stringify(capResponse.data);
+        return { data: text, status: capResponse.status };
+      } catch {
+        throw openAIError;
+      }
+    }
+  };
+
   const sendMessage = async (event) => {
     event?.preventDefault();
     const content = chatInput.trim();
@@ -445,10 +483,9 @@ export default function App() {
         }
         if (result.data?.status && result.data.status !== 'completed') throw new Error('A tarefa continua na fila remota. Volte a enviar a solicitação quando o servidor estiver disponível.');
       } else {
-        const chatPath = useDirectProvider ? DEFAULT_CHAT_PATH : '/api/v1/chat/completions';
-        result = await apiRequest(chatPath, { method: 'POST', body: JSON.stringify(chatPayload) });
+        result = await callDirectProvider(chatPayload);
       }
-      const answer = result.data?.choices?.[0]?.message?.content || 'Não recebi texto do provedor. Tente novamente.';
+      const answer = result.data?.choices?.[0]?.message?.content || result.data || 'Não recebi texto do provedor. Tente novamente.';
       setProviderStatus('online');
       const redactions = result.data?.giselle_safety?.redactions || 0;
       if (redactions > 0) notify(`${redactions} dado(s) sensível(is) foram ocultados no limite de IA.`, 'success');
