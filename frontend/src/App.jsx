@@ -5,6 +5,7 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import { SpeechRecognition } from '@capacitor-community/speech-recognition';
 import { TextToSpeech } from '@capacitor-community/text-to-speech';
 import { API_BASE_STORAGE_KEY, normalizeApiBase, resolveApiUrl } from './api-base.js';
+import { requestJson } from './api-client.js';
 import { buildExternalAppUrl } from './external-app-links.js';
 import { classifyProviderFailure, providerStatusHint, providerStatusLabel } from './provider-status.js';
 import { containsSensitiveMemory, interpretMemoryCommand, readMemories } from './local-memory.js';
@@ -64,24 +65,7 @@ const NAV_ITEMS = [
   { id: 'routine', label: 'Rotina', icon: AlarmClock },
 ];
 
-async function apiRequest(path, options = {}, token = '') {
-  const headers = new Headers(options.headers || {});
-  if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
-  if (token) headers.set('Authorization', `Bearer ${token}`);
-  const response = await fetch(backendUrl(path), { ...options, headers });
-  const contentType = response.headers.get('content-type') || '';
-  const data = contentType.includes('application/json') ? await response.json() : await response.text();
-  if (!response.ok && response.status !== 202) {
-    const message = typeof data === 'object'
-      ? data?.detail?.message || data?.detail || data?.message || `Falha ${response.status}`
-      : data || `Falha ${response.status}`;
-    const error = new Error(typeof message === 'string' ? message : JSON.stringify(message));
-    error.status = response.status;
-    error.data = data;
-    throw error;
-  }
-  return { data, status: response.status };
-}
+const apiRequest = (path, options = {}, token = '') => requestJson(backendUrl(path), options, token);
 
 function IconButton({ icon: Icon, label, onClick, className = '', disabled = false, title }) {
   return (
