@@ -158,6 +158,13 @@ export default function App() {
   const voiceRecognitionRef = useRef(null);
   const [isNewConversation, setIsNewConversation] = useState(true);
   const [messages, setMessages] = useState([]);
+  const [selectedModel, setSelectedModel] = useState('openai');
+
+  const AI_MODELS = [
+    { id: 'openai', label: 'Giselle Turbo', model: 'openai', icon: Zap, description: 'Rápido e direto' },
+    { id: 'llama', label: 'Giselle Raciocínio', model: 'llama', icon: Brain, description: 'Análise e lógica' },
+    { id: 'mistral', label: 'Giselle Criativa', model: 'mistral', icon: Sparkles, description: 'Criatividade e texto' },
+  ];
   const [approvals, setApprovals] = useState([]);
   const [approvalBusy, setApprovalBusy] = useState('');
   const [toast, setToast] = useState(null);
@@ -366,26 +373,37 @@ export default function App() {
   };
 
   /**
-   * Chama o provedor direto (Pollinations) com fallback:
-   * 1. Tenta o endpoint OpenAI compatível (/openai/v1/chat/completions)
-   * 2. Se falhar, tenta o endpoint simples POST / com formato {messages, model, seed}
+   * Executa uma requisição com timeout. Se exceder, rejeita com um erro de timeout.
    */
-  const callDirectProvider = async (chatPayload) => {
+  const withTimeout = async (promise, ms) => {
+    const timeout = new Promise((_, reject) =>
+      window.setTimeout(() => reject(new Error(`Tempo esgotado (${ms}ms)`)), ms)
+    );
+    return Promise.race([promise, timeout]);
+  };
+
+  /**
+   * Chama o provedor direto (Pollinations) para um modelo específico.
+   * Tenta o endpoint OpenAI compatível e, se falhar, o endpoint simples.
+   */
+  const callModelDirect = async (model, chatPayload) => {
     const baseUrl = DEFAULT_API_BASE_URL.endsWith('/') ? DEFAULT_API_BASE_URL.slice(0, -1) : DEFAULT_API_BASE_URL;
+
+    const payload = { ...chatPayload, model };
 
     // Tentativa 1: endpoint OpenAI compatível
     try {
-      const result = await apiRequest(DEFAULT_CHAT_PATH, {
-        method: 'POST',
-        body: JSON.stringify(chatPayload),
-      });
+      const result = await withTimeout(
+        apiRequest(DEFAULT_CHAT_PATH, { method: 'POST', body: JSON.stringify(payload) }),
+        10000
+      );
       return result;
     } catch (openAIError) {
       // Tentativa 2: endpoint simples do Pollinations
       try {
         const simplePayload = {
           messages: chatPayload.messages,
-          model: chatPayload.model || DEFAULT_CHAT_MODEL,
+          model,
           seed: 42,
         };
         const { CapacitorHttp } = await import('@capacitor/core');
@@ -400,6 +418,32 @@ export default function App() {
         throw openAIError;
       }
     }
+  };
+
+  /**
+   * Chama o provedor direto (Pollinations) com fallback em cascata.
+   * Se o modelo selecionado demorar mais de 10s ou retornar erro, tenta o próximo modelo disponível.
+   */
+  const callDirectProvider = async (chatPayload) => {
+    const modelOrder = [selectedModel, ...AI_MODELS.map((m) => m.id).filter((id) => id !== selectedModel)];
+    const errors = [];
+
+    for (const modelId of modelOrder) {
+      const modelConfig = AI_MODELS.find((m) => m.id === modelId);
+      const modelName = modelConfig?.model || modelId;
+      try {
+        const result = await callModelDirect(modelName, chatPayload);
+        // Se chegou aqui, algum modelo respondeu: atualiza o modelo selecionado para o que funcionou
+        if (modelId !== selectedModel) setSelectedModel(modelId);
+        return result;
+      } catch (error) {
+        errors.push({ model: modelId, error });
+        continue;
+      }
+    }
+
+    // Todos os modelos falharam: lança o primeiro erro
+    throw errors[0]?.error || new Error('Todos os modelos de IA falharam.');
   };
 
   const sendMessage = async (event) => {
@@ -855,7 +899,19 @@ function HomeView({ messages, input, setInput, onSubmit, isNewConversation, setI
 
           <div className="home-grid">
             <section className="chat-card glass-card">
-              <div className="card-head chat-card-head"><div className="agent-avatar"><AgentAvatar mode={avatarMode} color={accentColor} size={34} reduceMotion={focusMode} /></div><div><strong>Converse com a Giselle</strong><span><span className={`status-dot ${providerStatus === 'online' ? 'is-live' : ''}`} /> {health !== 'online' ? 'API indisponível' : providerStatus === 'unknown' ? 'IA ainda não testada' : providerStatusLabel(providerStatus)}</span></div><div className="model-chip"><span className="model-spark">✳</span> ASSISTENTE</div></div>
+              <div className="card-head chat-card-head"><div className="agent-avatar"><AgentAvatar mode={avatarMode} color={accentColor} size={34} reduceMotion={focusMode} /></div><div><strong>Converse com a Giselle</strong><span><span className={`status-dot ${providerStatus === 'online' ? 'is-live' : ''}`} /> {health !== 'online' ? 'API indisponível' : providerStatus === 'unknown' ? 'IA ainda não testada' : providerStatusLabel(providerStatus)}</span></div><div className="model-selector">
+  <span className="model-label">{selectedModel === 'openai' ? '⚡' : selectedModel === 'llama' ? '🧠' : '✨'}</span>
+  <select
+    value={selectedModel}
+    onChange={(e) => setSelectedModel(e.target.value)}
+    className="model-select"
+    aria-label="Modelo de IA"
+  >
+    {AI_MODELS.map((m) => (
+      <option key={m.id} value={m.id}>{m.label}</option>
+    ))}
+  </select>
+</div></div>
               <div className="chat-scroll" ref={chatScrollRef} aria-live="polite">
                 {messages.map((message) => <ChatMessage key={message.id} message={message} onSpeak={onSpeak} avatarMode={avatarMode} accentColor={accentColor} reduceMotion={focusMode} />)}
                 {busy && <div className="chat-message assistant-message"><div className="message-avatar"><BrandMark small /></div><div className="message-body"><span className="message-name">GISSELLE <i>ASSISTENTE</i></span><div className="thinking-indicator"><span /><span /><span /> <em>Organizando uma resposta…</em></div></div></div>}

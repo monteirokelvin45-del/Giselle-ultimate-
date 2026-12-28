@@ -1938,3 +1938,60 @@ button:active:not(:disabled), .button:active:not(:disabled) {
   font-size: 12px;
   padding: 10px 12px;
 }
+
+/* ============================================================================
+   Seletor de modelo de IA (pílula discreta no cabeçalho do chat)
+   ============================================================================ */
+.model-selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid #e0e0d8;
+  border-radius: 99px;
+  background: #fbfaf6;
+  font-size: 11px;
+  font-weight: 600;
+  color: #536a54;
+}
+
+.model-label {
+  font-size: 12px;
+}
+
+.model-select {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 600;
+  color: #536a54;
+  padding: 0 6px 0 0;
+  cursor: pointer;
+  min-width: 70px;
+}
+
+.model-select:focus {
+  outline: 2px solid #71836e;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.model-select option {
+  background: #fffefa;
+  color: #26312c;
+  padding: 8px;
+}
+
+@media (max-width: 640px) {
+  .model-selector {
+    min-height: 32px;
+    padding: 0 10px;
+    font-size: 11px;
+  }
+  .model-select {
+    font-size: 11px;
+    min-width: 60px;
+  }
+}
