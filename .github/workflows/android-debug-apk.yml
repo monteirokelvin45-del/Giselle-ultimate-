@@ -42,6 +42,22 @@ jobs:
       - name: Test the frontend
         run: npm test --prefix frontend
 
+      - name: Install Chromium for end-to-end tests
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Test desktop and mobile user flows
+        working-directory: frontend
+        run: npm run test:e2e
+
+      - name: Upload browser test evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: giselle-ui-test-evidence
+          path: frontend/test-results
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Build and sync the Capacitor bundle
         run: npm run android:sync --prefix frontend
 
