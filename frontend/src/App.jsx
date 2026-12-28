@@ -614,7 +614,7 @@ export default function App() {
         </header>
 
         <div className="main-content">
-          {isNativeApp() && !localStorage.getItem(API_BASE_STORAGE_KEY) && activeTab === 'home' && <button className="api-config-banner" type="button" onClick={() => navTo('settings')}><Globe2 size={16} /><span><strong>Servidor Android não configurado</strong><small>Guarde a origem HTTPS do backend para enviar mensagens.</small></span><ArrowRight size={15} /></button>}
+          {isNativeApp() && !localStorage.getItem(API_BASE_STORAGE_KEY) && activeTab === 'home' && <button className="api-config-banner" type="button" onClick={() => navTo('settings')}><Globe2 size={16} /><span><strong>Servidor padrão em uso</strong><small>Mensagens são encaminhadas ao gateway público; configure seu próprio backend nas configurações.</small></span><ArrowRight size={15} /></button>}
           {activeTab === 'home' && (
             <HomeView
               messages={messages} input={chatInput} setInput={setChatInput} onSubmit={sendMessage}

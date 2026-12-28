@@ -25,3 +25,23 @@ test('rejects credentials, subpaths, queries, fragments and unsafe paths', () =>
   ]) assert.throws(() => normalizeApiBase(value));
   assert.throws(() => resolveApiUrl('//attacker.example/path', { native: true, baseUrl: 'https://giselle.example' }));
 });
+
+test('empty baseUrl falls back to the default server instead of throwing', () => {
+  const base = normalizeApiBase('');
+  assert.ok(base.startsWith('https://'), 'default base must be an absolute HTTPS origin');
+  assert.equal(
+    resolveApiUrl('/healthz', { native: true, baseUrl: '' }),
+    new URL('/healthz', `${base}/`).toString(),
+    'native path must resolve against the default origin');
+});
+
+test('native resolution with no baseUrl uses the default origin', () => {
+  const url = resolveApiUrl('/api/v1/chat/completions', { native: true });
+  assert.ok(url.startsWith('https://'), 'must be an absolute URL');
+  assert.ok(url.endsWith('/api/v1/chat/completions'), 'must preserve the path');
+});
+
+test('web resolution ignores baseUrl and returns the relative path', () => {
+  assert.equal(resolveApiUrl('/healthz'), '/healthz');
+  assert.equal(resolveApiUrl('/api/v1/chat/completions', { native: false, baseUrl: 'https://qualquer.coisa' }), '/api/v1/chat/completions');
+});
