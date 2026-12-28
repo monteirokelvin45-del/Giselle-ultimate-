@@ -1,5 +1,11 @@
 import { defineConfig, devices } from '@playwright/test';
 
+let launchOptions = {};
+if (process.env.USE_SPARTICUZ_CHROMIUM === '1') {
+  const { default: chromium } = await import('@sparticuz/chromium');
+  launchOptions = { executablePath: await chromium.executablePath(), args: chromium.args };
+}
+
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
@@ -11,6 +17,7 @@ export default defineConfig({
     baseURL: 'http://127.0.0.1:5191',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
+    launchOptions,
   },
   projects: [
     { name: 'desktop-chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 850 } } },

@@ -48,14 +48,32 @@ jobs:
 
       - name: Test desktop and mobile user flows
         working-directory: frontend
-        run: npm run test:e2e
+        shell: bash
+        run: |
+          set +e
+          npm run test:e2e >"$RUNNER_TEMP/e2e.log" 2>&1
+          result=$?
+          cat "$RUNNER_TEMP/e2e.log"
+          if [[ $result -ne 0 ]]; then
+            diagnostic="$(grep -E '(^[[:space:]]*[0-9]+\)|Error:|failed|Expected|Received)' "$RUNNER_TEMP/e2e.log" | tail -n 16 | tr '\n' ' ')"
+            if [[ -z "$diagnostic" ]]; then diagnostic="$(tail -n 16 "$RUNNER_TEMP/e2e.log" | tr '\n' ' ')"; fi
+            echo "::error title=Desktop and mobile E2E failed::$diagnostic"
+            {
+              echo '### Desktop/mobile browser smoke test failure'
+              echo '```text'
+              tail -n 100 "$RUNNER_TEMP/e2e.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$result"
 
       - name: Upload browser test evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: giselle-ui-test-evidence
           path: frontend/test-results
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 7
 
       - name: Build and sync the Capacitor bundle
