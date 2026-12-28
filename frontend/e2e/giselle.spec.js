@@ -15,7 +15,7 @@ test('home opens with an explicit untested AI provider state', async ({ page }) 
   await page.goto('/');
 
   await expect(page.getByRole('heading', { name: 'Clareza para o próximo passo.' })).toBeVisible();
-  await expect(page.getByText('API ativa')).toBeVisible();
+  await expect(page.locator('.system-pill')).toHaveText('API ativa');
   await expect(page.getByText('IA ainda não testada')).toBeVisible();
   await expect(page.getByRole('textbox', { name: 'Mensagem para Giselle' })).toBeVisible();
 });
